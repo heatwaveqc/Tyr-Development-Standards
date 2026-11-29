@@ -4,6 +4,7 @@ Read this once per session, the consumer's local instructions, and only applicab
 - Owner controls new design, scope, destructive actions and release authorization. Execute settled requirements within delegated authority.
 - Prefer stable, simple, data-driven implementations and automated checks. Preserve unrelated changes, data, secrets and compatibility.
 - Separate source readiness, integration, runtime acceptance and release. Report actual evidence, not inferred success.
+- Minecraft modpack build requests: check whether the target repository's GitHub Actions `CURSEFORGE_API_KEY` secret is configured (presence/authentication status only). If missing, remind the owner to add it in Settings → Secrets and variables → Actions; if unverified, say so and use a safe credential-presence/authentication preflight. Never request the key in chat, log it, commit it, or send it to unapproved hosts. Report provider-dependent build blockers; the secret does not authorize a build or bypass local approval gates.
 - Maintain canonical work ledger and finish lifecycle. Local contracts define concrete authority and stricter gates. Resolve conflicts before affected mutations.
 
 | Task | Read |
