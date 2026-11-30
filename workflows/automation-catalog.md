@@ -9,3 +9,5 @@ Technology-neutral by default. Adopting standards does not activate workflows. C
 - Source assembly, full runtime builds, publication, Minecraft QA dispatch and update smoke: local project contracts; no generic automation can grant authority. Language/engine CI, standards checks, security scanning and throughput reporting are future opt-in modules, not installed capabilities.
 
 Provenance: TMM main scripts/branch_lifecycle.py blob 0467d10364fa53b1774fdb24b1b4c1c547436641 and .github/workflows/branch-lifecycle-report.yml blob 601f20c70c5d5f6531e128abacbfd8aaf99f5c33. Removed TMM-only manifest and retirement console dependencies. Original TMM unchanged.
+
+- Rolling artifact publication: local opt-in publishers must implement the recovery and delivery verification contract in [QA](qa.md#rolling-download-publication-contract-when-locally-enabled). Independent scheduled reconciliation consumes successful artifacts only; never schedule or dispatch full builds through it.
