@@ -1,7 +1,7 @@
-# Tyr Library — initial transferable source bootstrap
+# Tyr Library
 Minecraft 1.21.1, NeoForge 21.1.265, Java 21. Version 0.1.0-dev, mod ID tyr_library.
 Owner approved common library architecture in standards issue #8, Nov 30 2026.
-This isolated donor is intended to become heatwaveqc/Tyr-Library (repository name proposed). The connector cannot create a repository. Do not merge the bootstrap directory as a permanent standards runtime implementation; transfer its history/source and review the central profile separately. No pack consumer changes or distribution yet.
+Owner decision Nov 30: this repository is the permanent home of Tyr Library, under libraries/tyr-library. It is an independently versioned and built Minecraft mod, not a runtime dependency on the governance documents or other standards tools. No consumer changes or distribution yet.
 
 ## First capability: viewer discoverability
 * Public content: use PublicItems.populate in an owned creative tab displayItems callback; pass mod namespace, mod-owned deferred item holders (including block items), explicit visibility predicate, and valid representative stack factory. No JEI/EMI per-item registration. Never feed the entire global registry.
@@ -14,4 +14,4 @@ This isolated donor is intended to become heatwaveqc/Tyr-Library (repository nam
 Consumer declares tyr_library dependency only when versioned artifact published/approved. Compile against matching version; do not shade a second copy. For BloodCuisineRecipe, sample one verified ordinary full blood bottle and each bounded valid finished food representative (both classes/serializers handled by same class), keep actual matching/assembly/return rules, do not synthesize partial/special blood. Existing #450 writer owns implementation, #823 viewer stack owner owns pack integration. No integration or release here.
 
 ## Verification
-Gradle 8.14.3, JDK21: gradle test jar (module-only, no game launch). Pinned compile-only Modrinth version IDs JEI iv3KiVkE (19.64.0.455) and EMI 5sIPA1To (1.1.24). Full JARs not bundled. CI must establish API compilation; source inspections alone are not compilation. Runtime matrix: no viewers/server, JEI-only, EMI-only, both, TMRV, reload, hidden state, valid component stack, recipe source IDs and no duplicates. Keep library internal/unpublished until license and artifact distribution reviewed.
+Gradle 8.14.3, JDK21: gradle test jar (module-only, no game launch). Pinned compile-only Modrinth version IDs JEI iv3KiVkE (19.64.0.455) and EMI 5sIPA1To (1.1.24). Full JARs not bundled. CI must establish API compilation; source inspections alone are not compilation. Runtime matrix: no viewers/server, JEI-only, EMI-only, both, TMRV, reload, hidden state, valid component stack, recipe source IDs and no duplicates. Keep library internal/unpublished until license and artifact distribution reviewed. Consumers pin a reviewed source commit and matching versioned artifact; never build from a floating main reference.

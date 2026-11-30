@@ -1,9 +1,9 @@
-name: Tyr Library bootstrap module checks
+name: Tyr Library module checks
 on:
   pull_request:
     paths:
-      - 'bootstrap/tyr-library/**'
-      - '.github/workflows/tyr-library-bootstrap.yml'
+      - 'libraries/tyr-library/**'
+      - '.github/workflows/tyr-library.yml'
 permissions:
   contents: read
 jobs:
@@ -20,5 +20,5 @@ jobs:
         with:
           gradle-version: '8.14.3'
       - name: Compile against pinned optional viewer APIs and run unit tests
-        working-directory: bootstrap/tyr-library
+        working-directory: libraries/tyr-library
         run: gradle --no-daemon test jar
