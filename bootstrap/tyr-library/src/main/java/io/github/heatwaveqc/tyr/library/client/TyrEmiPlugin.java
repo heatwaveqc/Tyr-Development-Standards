@@ -39,6 +39,7 @@ public final class TyrEmiPlugin implements EmiPlugin {
         @Override public int getDisplayWidth() { return 118; }
         @Override public int getDisplayHeight() { return 54; }
         @Override public boolean supportsRecipeTree() { return false; }
+        @Override public boolean hideCraftable() { return true; }
         @Override public void addWidgets(WidgetHolder widgets) {
             var inputs = getInputs();
             for (int i = 0; i < 9; i++)

@@ -10,6 +10,13 @@ public final class DiscoveryLimits {
             throw new IllegalArgumentException("Invalid discovery sample key");
         return key;
     }
+    /** Restore native trimmed crafting-input coordinates to the original 3x3 display. */
+    public static int originalSlot(int left, int top, int width, int height, int index) {
+        if (left < 0 || top < 0 || width < 1 || height < 1 || width > 3 || height > 3
+                || left > 3 - width || top > 3 - height || index < 0 || index >= width * height)
+            throw new IllegalArgumentException("Invalid positioned crafting input");
+        return (top + index / width) * 3 + left + index % width;
+    }
     public static void requireSampleCount(int count) {
         if (count < 0 || count > MAX_SAMPLES) throw new IllegalArgumentException("Too many recipe samples");
     }

@@ -21,15 +21,16 @@ public final class PublicItems {
             if (item != Items.AIR && visible.test(item)) items.add(item);
         }
         items.sort(Comparator.comparing(item -> BuiltInRegistries.ITEM.getKey(item).toString()));
-        List<ItemStack> emitted = new ArrayList<>();
+        Map<Item, List<ItemStack>> emitted = new IdentityHashMap<>();
         for (Item item : items) {
+            List<ItemStack> prior = emitted.computeIfAbsent(item, ignored -> new ArrayList<>());
             for (ItemStack stack : Objects.requireNonNull(examples.apply(item))) {
                 if (stack.isEmpty() || stack.getItem() != item || stack.getCount() != 1)
                     throw new IllegalArgumentException("Invalid creative discovery sample: " + item);
-                if (emitted.stream().noneMatch(old -> ItemStack.isSameItemSameComponents(old, stack))) {
+                if (prior.stream().noneMatch(old -> ItemStack.isSameItemSameComponents(old, stack))) {
                     ItemStack sample = stack.copy();
                     output.accept(sample, CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS);
-                    emitted.add(sample.copy());
+                    prior.add(sample.copy());
                 }
             }
         }

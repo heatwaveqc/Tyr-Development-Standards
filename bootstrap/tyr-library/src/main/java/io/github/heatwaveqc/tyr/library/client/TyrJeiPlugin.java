@@ -34,8 +34,8 @@ public final class TyrJeiPlugin implements IModPlugin {
         @Override public RecipeType<CraftingDisplay> getRecipeType() { return TYPE; }
         @Override public Component getTitle() { return Component.translatable("tyr_library.recipe.special_crafting"); }
         @Override public IDrawable getIcon() { return icon; }
-        @Override public int getWidth() { return 108; }
-        @Override public int getHeight() { return 86; }
+        @Override public int getWidth() { return 118; }
+        @Override public int getHeight() { return 116; }
         @Override public ResourceLocation getRegistryName(CraftingDisplay row) { return row.id(); }
         @Override public void setRecipe(IRecipeLayoutBuilder builder, CraftingDisplay row, IFocusGroup focuses) {
             var inputs = row.inputs();
@@ -44,11 +44,11 @@ public final class TyrJeiPlugin implements IModPlugin {
                 builder.addSlot(RecipeIngredientRole.INPUT, 2 + i % 3 * 18, 2 + i / 3 * 18)
                     .setStandardSlotBackground().addItemStack(inputs.get(i));
                 if (!returns.get(i).isEmpty())
-                    builder.addSlot(RecipeIngredientRole.RENDER_ONLY, 2 + i * 11, 66)
-                        .addItemStack(returns.get(i))
+                    builder.addSlot(RecipeIngredientRole.RENDER_ONLY, 2 + i % 3 * 18, 62 + i / 3 * 18)
+                        .setStandardSlotBackground().addItemStack(returns.get(i))
                         .addTooltipCallback((slot, tooltip) -> tooltip.add(Component.translatable("tyr_library.recipe.remainders")));
             }
-            builder.addSlot(RecipeIngredientRole.OUTPUT, 83, 20).setOutputSlotBackground().addItemStack(row.output());
+            builder.addSlot(RecipeIngredientRole.OUTPUT, 93, 20).setOutputSlotBackground().addItemStack(row.output());
         }
     }
 }

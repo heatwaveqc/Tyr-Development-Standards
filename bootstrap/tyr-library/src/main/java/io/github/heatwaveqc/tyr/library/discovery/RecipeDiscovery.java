@@ -29,12 +29,19 @@ public final class RecipeDiscovery {
                 for (CraftingSample sample : samples) {
                     if (!keys.add(sample.key())) throw new IllegalArgumentException("Duplicate sample key");
                     List<ItemStack> grid = sample.grid();
-                    CraftingInput input = CraftingInput.of(3, 3, sample.grid());
+                    CraftingInput.Positioned positioned = CraftingInput.ofPositioned(3, 3, sample.grid());
+                    CraftingInput input = positioned.input();
                     if (!recipe.canCraftInDimensions(3, 3) || !recipe.matches(input, context.level()))
                         throw new IllegalArgumentException("Sample does not match native recipe");
                     ItemStack output = recipe.assemble(input, context.level().registryAccess());
                     if (output.isEmpty()) throw new IllegalArgumentException("Empty native result");
-                    List<ItemStack> remaining = recipe.getRemainingItems(input);
+                    List<ItemStack> nativeRemaining = recipe.getRemainingItems(input);
+                    if (nativeRemaining.size() != input.size())
+                        throw new IllegalArgumentException("Native remainder size mismatch");
+                    List<ItemStack> remaining = new ArrayList<>(Collections.nCopies(9, ItemStack.EMPTY));
+                    for (int slot = 0; slot < nativeRemaining.size(); slot++)
+                        remaining.set(DiscoveryLimits.originalSlot(positioned.left(), positioned.top(),
+                            input.width(), input.height(), slot), nativeRemaining.get(slot));
                     ResourceLocation id = ResourceLocation.fromNamespaceAndPath("tyr_library",
                         "/display/" + holder.id().getNamespace() + "/" + holder.id().getPath() + "/" + sample.key());
                     staged.add(new CraftingDisplay(id, holder.id(), grid, output, remaining));
