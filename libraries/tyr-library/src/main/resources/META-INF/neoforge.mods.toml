@@ -1,0 +1,20 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="All Rights Reserved"
+[[mods]]
+modId="tyr_library"
+version="0.1.0-dev"
+displayName="Tyr Library"
+description='''Shared Tyr Minecraft utilities and optional recipe viewer integration.'''
+[[dependencies.tyr_library]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+ordering="NONE"
+side="BOTH"
+[[dependencies.tyr_library]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.265,21.2)"
+ordering="NONE"
+side="BOTH"
