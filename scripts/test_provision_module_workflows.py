@@ -1,0 +1,52 @@
+import tempfile
+import unittest
+from pathlib import Path
+from provision_module_workflows import render,write_bundle,PINS
+
+class ProvisionTests(unittest.TestCase):
+    def test_fresh(self):
+        files=render("tyr_example","9.2.1","17")
+        self.assertEqual(len(files),3)
+        for name,text in files.items():
+            self.assertNotIn("@@",text)
+            self.assertNotIn("tmm_friendship_garden",text)
+        ci=files[".github/workflows/module-ci.yml"]
+        release=files[".github/workflows/release.yml"]
+        bridge=files[".github/workflows/module-dispatch.yml"]
+        self.assertIn("mod_id: tyr_example",ci)
+        self.assertIn(PINS["CI_PIN"],ci)
+        self.assertIn(PINS["RELEASE_PIN"],release)
+        self.assertIn(PINS["DISPATCH_PIN"],bridge)
+        self.assertIn("console_issue: '17'",release)
+        self.assertIn("console_issue: '17'",bridge)
+        self.assertIn("default: rehearse",release)
+        self.assertIn("types: [created]",bridge)
+
+    def test_preserve_existing_ci(self):
+        files=render("tyr_library","8.14.3","10",True)
+        self.assertNotIn(".github/workflows/module-ci.yml",files)
+        self.assertIn("gradle_version: '8.14.3'",files[".github/workflows/release.yml"])
+
+    def test_exact_dependency(self):
+        files=render("tyr_prefab","9.2.1",8,False,"prefab","[1.0.9]")
+        self.assertIn("required_dependency_range: '[1.0.9]'",files[".github/workflows/module-ci.yml"])
+
+    def test_reject_bad_inputs(self):
+        for args in [("x\njobs:","9.2.1","8"),("tyr_x","main","8"),("tyr_x","9.2.1","0")]:
+            with self.assertRaises(ValueError):
+                render(*args)
+        with self.assertRaises(ValueError):
+            render("tyr_x","9.2.1","8",pins=dict(PINS,CI_PIN="main"))
+        with self.assertRaises(ValueError):
+            render("tyr_x","9.2.1","8",False,"prefab","'bad")
+        with self.assertRaises(ValueError):
+            render("tyr_x","9.2.1","8",True,"prefab","[1.0.9]")
+
+    def test_create_only_bundle(self):
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/"bundle"
+            files=render("tyr_x","9.2.1","8")
+            write_bundle(target,files)
+            self.assertEqual((target/".github/workflows/release.yml").read_text(),files[".github/workflows/release.yml"])
+            with self.assertRaises(ValueError):
+                write_bundle(target,files)

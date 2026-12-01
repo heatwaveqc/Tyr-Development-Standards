@@ -1,0 +1,58 @@
+name: Module release
+run-name: Tyr release ${{ github.event_name == 'release' && 'verify' || inputs.mode || 'rehearse' }} ${{ inputs.source_sha || '' }} ${{ inputs.bridge_request || '' }}
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Rehearse, stage approved draft, or verify published version
+        type: choice
+        options: [rehearse, stage, verify]
+        default: rehearse
+      version:
+        description: Exact committed SemVer (required for stage)
+        type: string
+        default: ''
+      source_sha:
+        description: Exact current main SHA (required for stage)
+        type: string
+        default: ''
+      ci_run_id:
+        description: Successful exact main module CI run ID (required for stage)
+        type: string
+        default: ''
+      bridge_request:
+        description: Validated owner-comment receipt ID (blank for manual dispatch)
+        type: string
+        default: ''
+      tag:
+        description: Published v-prefixed version tag (manual verify)
+        type: string
+        default: ''
+  release:
+    types: [published]
+permissions:
+  contents: read
+  actions: read
+  issues: read
+jobs:
+  release:
+    permissions:
+      contents: write
+      actions: read
+      issues: read
+    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/module-release.yml@@@RELEASE_PIN@@
+    with:
+      mode: ${{ github.event_name == 'release' && 'verify' || inputs.mode || 'rehearse' }}
+      gradle_version: '@@GRADLE_VERSION@@'
+      mod_id: @@MOD_ID@@
+      ci_pin: @@CI_PIN@@
+      bridge_request: ${{ inputs.bridge_request || '' }}
+      console_issue: '@@CONSOLE_ISSUE@@'
+      version: ${{ inputs.version || '' }}
+      source_sha: ${{ inputs.source_sha || '' }}
+      ci_run_id: ${{ inputs.ci_run_id || '' }}
+      tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || '' }}
+      release_id: ${{ github.event_name == 'release' && format('{0}', github.event.release.id) || '' }}
