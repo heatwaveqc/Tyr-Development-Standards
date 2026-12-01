@@ -1,0 +1,17 @@
+name: Owner-authorized module dispatch
+run-name: Validate Tyr command comment ${{ github.event.comment.id }}
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+jobs:
+  bridge:
+    permissions:
+      contents: write
+      actions: write
+      issues: read
+    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/module-dispatch.yml@@@DISPATCH_PIN@@
+    with:
+      console_issue: '@@CONSOLE_ISSUE@@'
+      ci_pin: @@CI_PIN@@

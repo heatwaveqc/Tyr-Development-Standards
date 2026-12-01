@@ -1,0 +1,74 @@
+name: Generate module infrastructure bundle
+on:
+  workflow_dispatch:
+    inputs:
+      mod_id:
+        description: Actual native mod ID
+        required: true
+        type: string
+      gradle_version:
+        description: Existing compatible Gradle version
+        type: choice
+        options: ['9.2.1', '8.14.3']
+        default: '9.2.1'
+      console_issue:
+        description: Open owner dispatch console issue number in target repository
+        type: string
+        required: true
+      keep_existing_ci:
+        description: Preserve product-specific CI (only generate release and bridge)
+        type: boolean
+        default: true
+      dependency_id:
+        description: Optional native dependency ID for new CI
+        type: string
+        default: ''
+      dependency_range:
+        description: Optional exact native dependency range for new CI
+        type: string
+        default: ''
+  pull_request:
+    paths:
+      - 'scripts/provision_module_workflows.py'
+      - 'scripts/test_provision_module_workflows.py'
+      - 'templates/module-workflows/**'
+      - '.github/workflows/module-provision.yml'
+permissions:
+  contents: read
+jobs:
+  verify-and-generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test deterministic provisioning
+        run: python -m unittest discover -s scripts -p test_provision_module_workflows.py -v
+      - name: Generate workflow bundle
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          MOD_ID: ${{ inputs.mod_id }}
+          GRADLE_VERSION: ${{ inputs.gradle_version }}
+          CONSOLE_ISSUE: ${{ inputs.console_issue }}
+          KEEP_EXISTING_CI: ${{ inputs.keep_existing_ci }}
+          DEPENDENCY_ID: ${{ inputs.dependency_id }}
+          DEPENDENCY_RANGE: ${{ inputs.dependency_range }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--mod-id "$MOD_ID" --gradle-version "$GRADLE_VERSION" --console-issue "$CONSOLE_ISSUE" --dependency-id "$DEPENDENCY_ID" --dependency-range "$DEPENDENCY_RANGE" --output generated)
+          if [[ "$KEEP_EXISTING_CI" == true ]]; then args+=(--keep-existing-ci); fi
+          python scripts/provision_module_workflows.py "${args[@]}"
+      - name: Retain reviewable workflow files
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: module-infrastructure-bundle
+          path: generated/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
