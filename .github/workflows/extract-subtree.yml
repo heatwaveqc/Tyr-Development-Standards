@@ -41,7 +41,10 @@ jobs:
           [[ "$DONOR" != "$GITHUB_REPOSITORY" ]]
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ ]]
           [[ "$DIRECTORY" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]]
-          [[ "$PUBLISH" != true || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          if [[ "$PUBLISH" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$BASE" == "$GITHUB_SHA" ]]
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == push ]]
+          fi
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           git clone --no-tags --no-checkout "https://github.com/$DONOR.git" "$work/repo"
