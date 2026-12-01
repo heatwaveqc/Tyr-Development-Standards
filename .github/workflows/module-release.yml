@@ -1,0 +1,154 @@
+name: Versioned Tyr module releases
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: rehearse
+      gradle_version:
+        required: true
+        type: string
+      mod_id:
+        required: true
+        type: string
+      ci_pin:
+        required: true
+        type: string
+      version:
+        type: string
+        default: ''
+      source_sha:
+        type: string
+        default: ''
+      ci_run_id:
+        type: string
+        default: ''
+      tag:
+        type: string
+        default: ''
+      release_id:
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+env:
+  MODE: ${{ inputs.mode }}
+  GRADLE_VERSION: ${{ inputs.gradle_version }}
+  MOD_ID: ${{ inputs.mod_id }}
+  CI_PIN: ${{ inputs.ci_pin }}
+  VERSION: ${{ inputs.version }}
+  SOURCE_SHA: ${{ inputs.source_sha }}
+  CI_RUN_ID: ${{ inputs.ci_run_id }}
+  RELEASE_ENABLED: ${{ vars.TYR_RELEASE_ENABLED }}
+  TAG: ${{ inputs.tag }}
+  RELEASE_ID: ${{ inputs.release_id }}
+jobs:
+  prepare:
+    if: inputs.mode != 'verify'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout exact module candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Checkout immutable trusted release tooling
+        uses: actions/checkout@v4
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: 8350bce24bef5e456b35bb4c95c9992d88f3ab17
+          path: release-tools
+          persist-credentials: false
+      - name: Verify request before build
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ../release-tools/scripts/module_release.py preflight
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ inputs.gradle_version }}
+          cache-disabled: true
+      - name: Build and test exact module source (no game boot)
+        working-directory: source
+        run: gradle --no-daemon --rerun-tasks check jar
+      - name: Produce and validate versioned release manifest
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ../release-tools/scripts/module_release.py prepare ../release-staging
+      - name: Retain rehearsal receipt only
+        if: inputs.mode == 'rehearse'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            release-staging/release-manifest.json
+            source/build/test-results/test/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain explicitly authorized staging payload
+        if: inputs.mode == 'stage'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-payload-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-staging/
+          if-no-files-found: error
+          retention-days: 7
+  draft:
+    if: inputs.mode == 'stage'
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: tyr-release
+    concurrency:
+      group: tyr-release-draft
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout immutable trusted tooling only (no product source)
+        uses: actions/checkout@v4
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: 8350bce24bef5e456b35bb4c95c9992d88f3ab17
+          path: release-tools
+          persist-credentials: false
+      - name: Retrieve exact same-run staging payload
+        uses: actions/download-artifact@v4
+        with:
+          name: release-payload-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-staging
+      - name: Verify approval, CI, payload and stage new draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release-tools/scripts/module_release.py stage release-staging
+  verify-published:
+    if: inputs.mode == 'verify'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout immutable trusted tooling only
+        uses: actions/checkout@v4
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: 8350bce24bef5e456b35bb4c95c9992d88f3ab17
+          path: release-tools
+          persist-credentials: false
+      - name: Read back immutable release and download public assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release-tools/scripts/module_release.py verify downloaded-release

@@ -1,0 +1,28 @@
+name: Module release tooling tests
+on:
+  pull_request:
+    paths:
+      - 'scripts/module_release.py'
+      - 'scripts/test_module_release.py'
+      - '.github/workflows/module-release*.yml'
+      - 'docs/module-releases.md'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/module_release.py'
+      - 'scripts/test_module_release.py'
+      - '.github/workflows/module-release*.yml'
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s scripts -p test_module_release.py -v
