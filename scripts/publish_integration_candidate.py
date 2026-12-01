@@ -86,7 +86,7 @@ def main():
     branch=branch_name(target,base,pairs)
     check_live(target,base,pairs,rehearsal=bool(args.preview))
     if helper.tip("refs/remotes/origin/"+target)!=base: raise ValueError("fetched target stale")
-    helper.git("config","user.name","TMM integration candidate")
+    helper.git("config","user.name","Tyr integration candidate")
     helper.git("config","user.email","integration-candidate@users.noreply.github.com")
     before=helper.tip("HEAD")
     if helper.git("status","--porcelain").stdout.strip(): raise ValueError("dirty trusted checkout")
