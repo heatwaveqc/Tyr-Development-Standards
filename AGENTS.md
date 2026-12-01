@@ -15,6 +15,7 @@ Read this once per session, the consumer's local instructions, and only applicab
 | Coding or research | standards/engineering.md |
 | Branch/PR/merge/cleanup | workflows/branch-lifecycle.md |
 | Integration queue or source handoff | workflows/continuous-integration.md |
+| Acting as designated integration manager (live, scheduled, or replacement) | roles/integration-manager.md + consumer operations supplement |
 | Planning or handoff | workflows/work-management.md |
 | Testing or release | workflows/qa.md |
 | Minecraft work | profiles/minecraft.md |
