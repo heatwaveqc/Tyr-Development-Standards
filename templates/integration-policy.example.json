@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "repository": "example-owner/example-repo",
+  "default_branch": "main",
+  "targets": [
+    "develop",
+    "main"
+  ],
+  "candidate_targets": [
+    "develop"
+  ],
+  "packwiz_targets": [],
+  "dashboard_issue": 123,
+  "ledger_issue": 124,
+  "publishers": [
+    "example-owner"
+  ],
+  "queue_workflow": "integration-queue.yml",
+  "candidate_workflow": "integration-candidate.yml",
+  "receipt_policy": {
+    "develop": {
+      "job": "quick",
+      "steps": [
+        "Verify exact checkout",
+        "Run approved checks",
+        "Recheck freshness"
+      ],
+      "fields": [
+        "identity",
+        "checks",
+        "freshness"
+      ]
+    }
+  },
+  "ordinary_policy": {}
+}

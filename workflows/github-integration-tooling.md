@@ -1,0 +1,105 @@
+# GitHub integration adoption
+
+These are reusable implementations, not a universal grant of authority.
+Adopt through a reviewed consumer PR with an immutable Tyr revision and
+consumer-owned workflow wiring. Read [continuous integration](continuous-integration.md),
+[adoption](adoption.md), and local authority first. TMM's live deployment
+is a proven reference, not a default configuration for other repositories.
+
+## Components
+
+| Component | Purpose |
+|---|---|
+| integration-inventory.yml + integration_queue.py | Reusable read-only queue (existing pinned workflow) |
+| select_integration_candidate.py | Exact baseline/PR snapshot selection; attempt deduplication |
+| ordinary_pr_evidence.py | Corroborate ordinary prospective checkout logs and reviewed coverage |
+| report_integration_status.py | Bounded issue dashboard with current/stale receipts |
+| prepare_integration_candidate.py | Native Git singleton reconciliation and 2–5 member batch |
+| publish_integration_candidate.py | Explicitly authorized create-only remote publication |
+| reconcile_packwiz_locks.py + native_packwiz_merge.py | Optional Minecraft lock reconciliation |
+
+Copy the needed scripts from a single verified immutable revision, including
+their imports and tests; record provenance and keep consumer wiring separate.
+Use Python 3.12+, modern Git supporting merge-tree --write-tree/-z, and gh CLI
+for native GitHub API calls. Do not execute candidate-controlled tooling in
+a write-capable job. Treat repository policy files as reviewed trusted inputs,
+never read from a candidate or issue body. No external service or credential
+beyond explicitly scoped GitHub permissions is required for these mechanics.
+
+## Configuration
+
+Start with templates/integration-policy.example.json. Replace every example
+repository, issue, publisher, branch, job name, step and coverage value.
+The dashboard issue must be created separately with first line
+`<!-- tyr-integration-status:v1 -->`; preserve the canonical ledger separately.
+For an existing TMM installation, migrate its marker intentionally rather
+than overwrite an unrelated issue. Receipt policy must match actual local
+runner job/step names and successful fields. Candidate targets are a subset
+of inventory targets. Packwiz targets default to none. Ordinary dedup policy
+defaults to empty: opt in only after reviewing exact modified paths, actual
+workflow blob hashes and job names (including permitted skipped jobs).
+Unknown, changed, incomplete or stale coverage must retain supplemental CI.
+Do not mistake a receipt for a complete list of branch-required contexts.
+
+## Consumer workflow wiring
+
+- Queue: call the existing reusable inventory from a pinned revision, with
+  read-only contents/pulls/checks; schedule and manual dispatch plus narrow
+  meaningful completion signals. Coalesce at the inventory job; require
+  actual inventory artifact before downstream selection. Avoid skipped runs
+  competing for useful concurrency. Retain fallback schedule.
+- Candidate checks: trusted selection invokes
+  `python3 -B scripts/select_integration_candidate.py --policy <trusted-policy> --inventory <queue-json>`.
+  Pass exact snapshot to a separate read-only job without persisted credentials,
+  provider secrets or privileged caches; checkout exact ref, verify SHA/tree
+  and parents, run local applicable quick checks, recheck live identities,
+  upload candidate.json with schema 1, target, pr (string, 0 for baseline),
+  base/head/candidate/tree, run_id/run_attempt (strings), result and configured
+  outcome fields. Name artifact candidate-TARGETSLUG-BASE-HEAD. Record failures.
+  Use independent baseline checks even where ordinary PR evidence suffices.
+- Status: trusted default-branch job invokes
+  `python3 -B scripts/report_integration_status.py --policy <trusted-policy> --publish`.
+  Actions/contents/pulls read, issues write only for reporter; read-only
+  preview omits --publish. Schedule independently and after selected actual
+  queue/candidate runs. A bounded dashboard is not exhaustive; consult linked
+  runs and live required checks. No branch write.
+- Publication: start from templates/integration-publication.example.yml
+  (not an installed workflow). Trigger only exact authorized issue command
+  on fixed dashboard. Use trusted default-branch checkout, full history,
+  no persisted credentials, fixed trusted policy, contents write and pulls
+  read, no PR code execution. CLI verifies sender allowlist and association,
+  issue/repo/default branch, ready handoffs and merged dependencies. Create-only
+  isolated candidate push, no remote feature/shared branch update.
+  Read-only rehearsal uses --preview with explicit exact command, no write
+  token. Verify receipt, then separately open normal candidate PR and test it.
+  No automatic merge or deletion. Workflow changes require distinct review.
+- Subsystem metadata signal (optional): install a no-checkout, read-only
+  listener on each relevant permanent branch after reviewed adoption; use
+  default-branch workflow_run filter for trusted source and meaningful events.
+  Do not assume default-branch listener sees other branches' events.
+
+## Native local operation
+
+Fetch/review the target and exact member heads; provide all shared target
+allowlist entries to the helper, and select the intended target. Example:
+
+    python3 -B scripts/prepare_integration_candidate.py batch --target develop --allowed-target develop --base FULL_BASE_SHA --branch integration/candidate/reviewed-batch --member 12:FULL_HEAD_SHA --member 13:FULL_HEAD_SHA
+
+Use reconcile for one member and an isolated existing local feature branch.
+Preview is default; --write-local uses a local lease only. Never infer
+authorization from tool success. Validate the actual candidate, review
+scope/dependencies, and use normal protected PR merge with expected head.
+Consumer-specific required checks, build/release and retirement rules stay local.
+
+## Validation and limits
+
+Regression suites exercise native Git binary/ancestry/conflict preservation,
+Packwiz parent/final verification, exact evidence, selection and publication
+leases. TMM's live rehearsal #982 and actual publication #984/#985 proved
+the native execution path; #981 and #987 proved batch integration. Shared
+ports are generalized and require each consumer's live read-only preview,
+then separately authorized publication/CI acceptance. No cross-repo
+deployment or auto-merge is implied. The initial queue is advisory, not
+a ruleset evaluator; check full required contexts and protections manually
+until local enforcement is verified. Event-burst behavior, coverage policy,
+receipt freshness and real trigger delivery must be observed in operation.
