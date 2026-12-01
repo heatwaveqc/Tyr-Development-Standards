@@ -103,6 +103,9 @@ def inventory(api, targets):
         target,n = row["target"],row["pr"]
         if target not in bases: continue
         row["collisions"] = {p:[i for i in owners[(target,p)] if i!=n] for p in row["paths"] if len(owners[(target,p)])>1}
+        # Legacy and draft work remains visible with actual live check evidence.
+        checks = latest_checks(list(api.pages(f"/commits/{row['head']}/check-runs", "check_runs")))
+        row["head_checks"] = checks
         if row["draft"] or not row.get("handoff") or READY not in row["labels"]:
             row["reasons"] = (["draft"] if row["draft"] else []) + (["missing/stale handoff"] if not row.get("handoff") else []) + (["not ready-labelled"] if READY not in row["labels"] else [])
             continue
@@ -113,8 +116,6 @@ def inventory(api, targets):
             if d not in dep_cache: dep_cache[d] = api.get(f"/pulls/{d}")
             dp=dep_cache[d]
             row["dependencies"].append({"pr":d,"merged":bool(dp["merged"]),"target":dp["base"]["ref"]})
-        checks = latest_checks(list(api.pages(f"/commits/{row['head']}/check-runs", "check_runs")))
-        row["head_checks"] = checks
         merge_sha = pr.get("merge_commit_sha")
         if pr["mergeable"] is True and merge_sha and SHA.fullmatch(merge_sha):
             commit = api.get("/git/commits/"+merge_sha)
@@ -141,7 +142,9 @@ def report(data):
         lines.extend([f"## {target} @ {sha}", "", f"{len(rows)} PRs; {sum(bool(r.get('candidate')) for r in rows)} exact prospective merges identified.", ""])
         for r in rows:
             # No untrusted PR titles or body content in the workflow summary.
-            lines.append(f"- #{r['pr']} @ {r['head'][:12]}: "+("; ".join(r["reasons"]) or "review required"))
+            checks=r.get("head_checks",[])
+            counts = f"{sum(c['conclusion']=='success' for c in checks)}/{len(checks)} successful head checks"
+            lines.append(f"- #{r['pr']} @ {r['head'][:12]}: "+counts+"; "+("; ".join(r["reasons"]) or "review required"))
         lines.append("")
     others=[r for r in data["rows"] if r["target"] not in data["bases"]]
     lines.append("Other/stacked targets: "+(", ".join("#"+str(r["pr"]) for r in others) or "none"))
