@@ -1,0 +1,103 @@
+name: Extract repository subtree
+on:
+  workflow_call:
+    inputs:
+      donor:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+      directory:
+        required: true
+        type: string
+      destination_base:
+        required: true
+        type: string
+      publish_branch:
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DONOR: ${{ inputs.donor }}
+      REVISION: ${{ inputs.revision }}
+      DIRECTORY: ${{ inputs.directory }}
+      BASE: ${{ inputs.destination_base }}
+      PUBLISH: ${{ inputs.publish_branch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Extract and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DONOR" =~ ^heatwaveqc/[A-Za-z0-9._-]+$ ]]
+          [[ "$GITHUB_REPOSITORY" =~ ^heatwaveqc/[A-Za-z0-9._-]+$ ]]
+          [[ "$DONOR" != "$GITHUB_REPOSITORY" ]]
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$DIRECTORY" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]]
+          if [[ "$PUBLISH" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$BASE" == "$GITHUB_SHA" ]]
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == push ]]
+          fi
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          git clone --no-tags --no-checkout "https://github.com/$DONOR.git" "$work/repo"
+          cd "$work/repo"
+          git cat-file -e "$REVISION^{commit}"
+          expected=$(git rev-parse "$REVISION:$DIRECTORY")
+          [[ "$(git cat-file -t "$expected")" == tree ]]
+          git config user.name "Tyr repository migration"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          split=$(git subtree split --prefix="$DIRECTORY" "$REVISION")
+          [[ "$(git rev-parse "$split^{tree}")" == "$expected" ]]
+          git remote add destination "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags destination main
+          [[ "$(git rev-parse FETCH_HEAD)" == "$BASE" ]]
+          git switch --detach "$BASE"
+          # Reject any collision, including a donor attempting to replace governance.
+          python3 - "$split" "$BASE" <<'PY'
+          import subprocess, sys
+          def paths(ref):
+              return set(subprocess.check_output(["git","ls-tree","-r","--name-only","-z",ref]).split(b"\x00")) - {b""}
+          imported, existing = map(paths, sys.argv[1:])
+          for p in imported:
+              if p == b"AGENTS.md" or p.startswith(b".github/"):
+                  raise SystemExit("Governance/workflow import prohibited")
+              if any(p == q or p.startswith(q+b"/") or q.startswith(p+b"/") for q in existing):
+                  raise SystemExit("Destination path collision: "+repr(p))
+          PY
+          git -c core.hooksPath=/dev/null merge --allow-unrelated-histories --no-ff "$split" -m "Import $DONOR $DIRECTORY at $REVISION"
+          # Verify every imported path, blob and mode, and preservation of baseline.
+          python3 - "$split" "$BASE" <<'PY'
+          import subprocess, sys
+          def entries(ref):
+              rows = subprocess.check_output(["git","ls-tree","-r","-z",ref]).split(b"\x00")
+              return dict(row.split(b"\t",1)[::-1] for row in rows if row)
+          imported, baseline = map(entries, sys.argv[1:])
+          if entries("HEAD") != baseline | imported:
+              raise SystemExit("Merged tree differs from expected union")
+          PY
+          branch="migration/import-${REVISION:0:12}"
+          head=$(git rev-parse HEAD)
+          {
+            echo "### Verified subtree migration"
+            echo "- Donor: $DONOR / $DIRECTORY"
+            echo "- Source: $REVISION"
+            echo "- Source subtree: $expected"
+            echo "- Filtered history tip: $split"
+            echo "- Destination base: $BASE"
+            echo "- Candidate: $head"
+            echo "- Branch: $branch"
+            echo "- Tree union verification: PASS"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PUBLISH" == true ]]; then
+            # Authenticate only the destination push; never write to donor.
+            gh auth setup-git --hostname github.com
+            git push --force-with-lease="refs/heads/$branch:" destination "HEAD:refs/heads/$branch"
+          fi
