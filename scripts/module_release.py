@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
@@ -178,6 +179,35 @@ def check_assets(release, root):
         f = files[a["name"]]
         require(a["size"] == f.stat().st_size and a.get("digest") == "sha256:"+sha256(f), "Server asset size/digest mismatch: "+f.name)
 
+def verify_created_draft(repo, tag, sha, notes, root, attempts=6, sleep=time.sleep):
+    """Retry only readback, never release creation/upload. Fail on conflicting identity."""
+    files = {p.name: p for p in root.iterdir()}
+    for attempt in range(attempts):
+        rows = existing_release(repo, tag)
+        require(len(rows) <= 1, "Ambiguous draft version; do not retry creation")
+        if rows:
+            row = rows[0]
+            require(row["draft"] and row["tag_name"] == tag
+                    and row["target_commitish"] == sha and row["body"] == notes
+                    and row["prerelease"] == ("-" in tag),
+                    "Draft identity conflicts with authorized request")
+            assets = row["assets"]
+            names = [a["name"] for a in assets]
+            require(len(names) == len(set(names)) and set(names) <= set(files),
+                    "Unexpected or duplicate draft assets")
+            for a in assets:
+                if a.get("state") == "uploaded" and a.get("digest"):
+                    p = files[a["name"]]
+                    require(a["size"] == p.stat().st_size and
+                            a["digest"] == "sha256:"+sha256(p),
+                            "Draft asset conflicts with authorized payload: "+p.name)
+            if set(names) == set(files) and all(a.get("state") == "uploaded" and a.get("digest") for a in assets):
+                check_assets(row, root)
+                return row
+        if attempt + 1 < attempts:
+            sleep(min(2**(attempt+1), 16))
+    raise ValueError("Draft readback did not converge; reconcile existing draft read-only, never replay creation")
+
 def stage(e, root):
     repo, mod = stage_request(e)
     ci = verify_ci(e)
@@ -194,10 +224,8 @@ def stage(e, root):
     if "-" in version:
         cmd.append("--prerelease")
     subprocess.run(cmd+[str(root / n) for n in (m["jar"]["name"], MANIFEST, SUMS)], check=True)
-    rows = existing_release(repo, tag)
-    require(len(rows) == 1 and rows[0]["draft"] and rows[0]["target_commitish"] == sha, "Draft identity readback failed")
-    check_assets(rows[0], root)
-    print("Verified draft only:", rows[0]["html_url"])
+    row = verify_created_draft(repo, tag, sha, notes, root)
+    print("Verified draft only:", row["html_url"])
 
 def fetch_public(repo, tag, name, target):
     url = f"https://github.com/{repo}/releases/download/{tag}/{name}"

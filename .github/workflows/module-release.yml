@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: d6725412068456503df0a26031b4eb20354a6904
+          ref: 29ac6b27b5d7642302a65e4b9d935f9d30e54149
           path: release-tools
           persist-credentials: false
       - name: Verify request before build
@@ -133,7 +133,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: d6725412068456503df0a26031b4eb20354a6904
+          ref: 29ac6b27b5d7642302a65e4b9d935f9d30e54149
           path: release-tools
           persist-credentials: false
       - name: Retrieve exact same-run staging payload
@@ -156,7 +156,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: d6725412068456503df0a26031b4eb20354a6904
+          ref: 29ac6b27b5d7642302a65e4b9d935f9d30e54149
           path: release-tools
           persist-credentials: false
       - name: Read back immutable release and download public assets
