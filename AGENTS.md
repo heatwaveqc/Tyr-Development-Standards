@@ -8,6 +8,8 @@ Read this once per session, the consumer's local instructions, and only applicab
 - For any rolling build download, a successful build is not publication success. Follow the QA route: require independent publication reconciliation and verify the actual fixed URL against the exact authorized artifact before reporting it updated.
 - Maintain canonical work ledger and finish lifecycle. Local contracts define concrete authority and stricter gates. Resolve conflicts before affected mutations.
 
+- **Continuous process improvement:** While performing any task, actively notice material friction, recurring failure modes, duplicated effort, missing safeguards or opportunities to simplify the development process. When a concrete improvement is identified, suggest it to the owner or designated process maintainer at an appropriate checkpoint or handoff; state the observed problem, proposed change, expected benefit and relevant cost/risk or evidence. Reuse existing issues or workstreams; record durable actionable proposals in the appropriate shared, profile or local repository through normal work-management procedures. Continue independent approved work; do not expand scope, change policy, bypass authorization or interrupt delivery merely to implement a suggestion. No mandatory suggestion quota, speculative audits or duplicate reporting when no meaningful improvement is evident.
+
 | Task | Read |
 |---|---|
 | Coding or research | standards/engineering.md |
