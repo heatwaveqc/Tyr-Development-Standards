@@ -8,6 +8,14 @@ on:
       mod_id:
         required: true
         type: string
+      required_dependency_id:
+        required: false
+        default: ''
+        type: string
+      required_dependency_range:
+        required: false
+        default: ''
+        type: string
 permissions:
   contents: read
 jobs:
@@ -48,6 +56,8 @@ jobs:
         env:
           MOD_ID: ${{ inputs.mod_id }}
           GRADLE_VERSION: ${{ inputs.gradle_version }}
+          REQUIRED_DEPENDENCY_ID: ${{ inputs.required_dependency_id }}
+          REQUIRED_DEPENDENCY_RANGE: ${{ inputs.required_dependency_range }}
         run: |
           set -euo pipefail
           mkdir -p ci-evidence
@@ -75,8 +85,11 @@ jobs:
               for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
                   if pathlib.Path(name).is_file() and name not in z.namelist():
                       raise SystemExit("Missing bundled notice: " + name)
-              if os.environ["MOD_ID"] == "tyr_prefab" and not any(d["modId"] == "prefab" and d["versionRange"] == "[1.0.9]" for d in metadata["dependencies"]["tyr_prefab"]):
-                  raise SystemExit("Prefab provider pin changed")
+              dep, version = os.environ["REQUIRED_DEPENDENCY_ID"], os.environ["REQUIRED_DEPENDENCY_RANGE"]
+              if bool(dep) != bool(version):
+                  raise SystemExit("Provide both required dependency ID and version range")
+              if dep and not any(d.get("modId") == dep and d.get("versionRange") == version and d.get("type") == "required" for d in metadata.get("dependencies", {}).get(os.environ["MOD_ID"], [])):
+                  raise SystemExit("Required native dependency pin changed: " + dep)
           receipt = dict(repository=os.environ["GITHUB_REPOSITORY"], commit=git("rev-parse","HEAD"),
                          tree=git("rev-parse","HEAD^{tree}"), parents=git("show","-s","--format=%P","HEAD").split(),
                          run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
