@@ -1,6 +1,13 @@
 name: Standalone Minecraft module CI
 on:
   workflow_call:
+    inputs:
+      gradle_version:
+        required: true
+        type: string
+      mod_id:
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -14,12 +21,17 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify checkout
+      - name: Verify checkout and toolchain selection
         shell: bash
+        env:
+          GRADLE_VERSION: ${{ inputs.gradle_version }}
+          MOD_ID: ${{ inputs.mod_id }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -f build.gradle
+          [[ "$GRADLE_VERSION" == 8.14.3 || "$GRADLE_VERSION" == 9.2.1 ]]
+          [[ "$MOD_ID" =~ ^[a-z][a-z0-9_]+$ ]]
           git show -s --format='commit=%H tree=%T parents=%P' HEAD
       - uses: actions/setup-java@v4
         with:
@@ -27,17 +39,20 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.14.3'
+          gradle-version: ${{ inputs.gradle_version }}
           cache-disabled: true
       - name: Compile, run module checks, build local JAR
         run: gradle --no-daemon --rerun-tasks check jar
-      - name: Verify tests and record artifact provenance
+      - name: Verify tests, JAR metadata and record artifact provenance
         shell: bash
+        env:
+          MOD_ID: ${{ inputs.mod_id }}
+          GRADLE_VERSION: ${{ inputs.gradle_version }}
         run: |
           set -euo pipefail
           mkdir -p ci-evidence
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, subprocess, xml.etree.ElementTree as ET
+          import hashlib, json, os, pathlib, subprocess, tomllib, zipfile, xml.etree.ElementTree as ET
           def git(*args):
               return subprocess.check_output(["git", *args], text=True).strip()
           reports = sorted(pathlib.Path("build/test-results/test").glob("TEST-*.xml"))
@@ -49,11 +64,23 @@ jobs:
           if not reports or counts["tests"] <= counts["skipped"] or counts["failures"] or counts["errors"]:
               raise SystemExit("Missing passing JUnit evidence or failed tests: " + str(counts))
           jars = sorted(pathlib.Path("build/libs").glob("*.jar"))
-          if not jars:
-              raise SystemExit("Missing module JAR")
+          if len(jars) != 1:
+              raise SystemExit("Expected one module JAR: " + str(jars))
+          with zipfile.ZipFile(jars[0]) as z:
+              metadata = tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode())
+              if [m["modId"] for m in metadata["mods"]] != [os.environ["MOD_ID"]]:
+                  raise SystemExit("Unexpected native mod ID")
+              if not metadata.get("license") or z.testzip() is not None:
+                  raise SystemExit("Missing license metadata or corrupt archive")
+              for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+                  if pathlib.Path(name).is_file() and name not in z.namelist():
+                      raise SystemExit("Missing bundled notice: " + name)
+              if os.environ["MOD_ID"] == "tyr_prefab" and not any(d["modId"] == "prefab" and d["versionRange"] == "[1.0.9]" for d in metadata["dependencies"]["tyr_prefab"]):
+                  raise SystemExit("Prefab provider pin changed")
           receipt = dict(repository=os.environ["GITHUB_REPOSITORY"], commit=git("rev-parse","HEAD"),
                          tree=git("rev-parse","HEAD^{tree}"), parents=git("show","-s","--format=%P","HEAD").split(),
                          run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                         gradle_version=os.environ["GRADLE_VERSION"], mod_id=os.environ["MOD_ID"],
                          command="gradle --no-daemon --rerun-tasks check jar", junit=counts,
                          jars=[dict(name=p.name, bytes=p.stat().st_size, sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in jars])
           if any(j["bytes"] == 0 for j in receipt["jars"]):
