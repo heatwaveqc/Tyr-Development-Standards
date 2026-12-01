@@ -29,9 +29,16 @@ on:
       release_id:
         type: string
         default: ''
+      bridge_request:
+        type: string
+        default: ''
+      console_issue:
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
+  issues: read
 env:
   MODE: ${{ inputs.mode }}
   GRADLE_VERSION: ${{ inputs.gradle_version }}
@@ -43,6 +50,8 @@ env:
   RELEASE_ENABLED: ${{ vars.TYR_RELEASE_ENABLED }}
   TAG: ${{ inputs.tag }}
   RELEASE_ID: ${{ inputs.release_id }}
+  BRIDGE_REQUEST: ${{ inputs.bridge_request }}
+  CONSOLE_ISSUE: ${{ inputs.console_issue }}
 jobs:
   prepare:
     if: inputs.mode != 'verify'
@@ -51,6 +60,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      issues: read
     steps:
       - name: Checkout exact module candidate
         uses: actions/checkout@v4
@@ -63,7 +73,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: 8350bce24bef5e456b35bb4c95c9992d88f3ab17
+          ref: d6725412068456503df0a26031b4eb20354a6904
           path: release-tools
           persist-credentials: false
       - name: Verify request before build
@@ -117,12 +127,13 @@ jobs:
     permissions:
       contents: write
       actions: read
+      issues: read
     steps:
       - name: Checkout immutable trusted tooling only (no product source)
         uses: actions/checkout@v4
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: 8350bce24bef5e456b35bb4c95c9992d88f3ab17
+          ref: d6725412068456503df0a26031b4eb20354a6904
           path: release-tools
           persist-credentials: false
       - name: Retrieve exact same-run staging payload
@@ -145,7 +156,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: 8350bce24bef5e456b35bb4c95c9992d88f3ab17
+          ref: d6725412068456503df0a26031b4eb20354a6904
           path: release-tools
           persist-credentials: false
       - name: Read back immutable release and download public assets
