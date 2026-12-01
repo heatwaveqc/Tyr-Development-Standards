@@ -19,3 +19,4 @@ Read this once per session, the consumer's local instructions, and only applicab
 | Testing or release | workflows/qa.md |
 | Minecraft work | profiles/minecraft.md |
 | Adoption | workflows/adoption.md |
+| Minecraft registry surveys, indexes or registry-backed research | standards/minecraft-registry-index.md |
