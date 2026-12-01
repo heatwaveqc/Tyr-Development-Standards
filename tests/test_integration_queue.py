@@ -21,7 +21,7 @@ class QueueTest(unittest.TestCase):
         green=[{"status":"completed","conclusion":"success"}]
         self.assertEqual(q.disposition(self.pr,self.h,[{"merged":True}],green,"b"*40,True,{}),[])
         reasons=q.disposition(dict(self.pr,draft=True),None,[{"merged":False}],[],"c"*40,None,{"x":[2]})
-        self.assertEqual(len(reasons),6)
+        self.assertEqual(len(reasons),7)
         self.assertIn("head checks pending/failed",q.disposition(self.pr,self.h,[],[{"status":"completed","conclusion":"failure"}],"b"*40,True,{}))
     def test_latest(self):
         rows=[dict(id=i,name="compile",app={"id":7},status="completed",conclusion=c) for i,c in [(1,"failure"),(2,"success")]]
