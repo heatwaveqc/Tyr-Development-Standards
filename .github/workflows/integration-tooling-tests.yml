@@ -1,0 +1,44 @@
+name: Integration tooling unit tests
+on:
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - 'templates/integration-*'
+      - '.github/workflows/integration-inventory.yml'
+      - '.github/workflows/integration-tooling-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - 'templates/integration-*'
+      - '.github/workflows/integration-inventory.yml'
+      - '.github/workflows/integration-tooling-tests.yml'
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Integration regression suites
+        run: |
+          for name in integration_queue integration_policy prepare_integration_candidate packwiz_lock_reconciliation native_packwiz_merge integration_status ordinary_pr_evidence integration_candidate_selection publish_integration_candidate; do
+            python3 -B -m unittest discover -s tests -p "test_${name}.py" -v || exit 1
+          done
+          python3 -B -m py_compile scripts/integration_policy.py scripts/prepare_integration_candidate.py scripts/native_packwiz_merge.py scripts/publish_integration_candidate.py scripts/report_integration_status.py scripts/ordinary_pr_evidence.py scripts/select_integration_candidate.py
+      - name: Verify embedded reusable source matches canonical script
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path(".github/workflows/integration-inventory.yml").read_text()
+          embedded=p.split("<<'TYR_PYTHON'\n",1)[1].split("\n          TYR_PYTHON",1)[0]
+          actual="\n".join(line[10:] for line in embedded.splitlines())+"\n"
+          assert actual == Path("scripts/integration_queue.py").read_text()
+          PY
