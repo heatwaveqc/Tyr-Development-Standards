@@ -4,12 +4,17 @@ Read this once per session, the consumer's local instructions, and only applicab
 - Owner controls new design, scope, destructive actions and release authorization. Execute settled requirements within delegated authority.
 - Prefer stable, simple, data-driven implementations and automated checks. Preserve unrelated changes, data, secrets and compatibility.
 - Separate source readiness, integration, runtime acceptance and release. Report actual evidence, not inferred success.
+- Minecraft modpack build requests: check whether the target repository's GitHub Actions `CURSEFORGE_API_KEY` secret is configured (presence/authentication status only). If missing, remind the owner to add it in Settings → Secrets and variables → Actions; if unverified, say so and use a safe credential-presence/authentication preflight. Never request the key in chat, log it, commit it, or send it to unapproved hosts. Report provider-dependent build blockers; the secret does not authorize a build or bypass local approval gates.
+- For any rolling build download, a successful build is not publication success. Follow the QA route: require independent publication reconciliation and verify the actual fixed URL against the exact authorized artifact before reporting it updated.
 - Maintain canonical work ledger and finish lifecycle. Local contracts define concrete authority and stricter gates. Resolve conflicts before affected mutations.
+
+- **Continuous process improvement:** While performing any task, actively notice material friction, recurring failure modes, duplicated effort, missing safeguards or opportunities to simplify the development process. When a concrete improvement is identified, suggest it to the owner or designated process maintainer at an appropriate checkpoint or handoff; state the observed problem, proposed change, expected benefit and relevant cost/risk or evidence. Reuse existing issues or workstreams; record durable actionable proposals in the appropriate shared, profile or local repository through normal work-management procedures. Continue independent approved work; do not expand scope, change policy, bypass authorization or interrupt delivery merely to implement a suggestion. No mandatory suggestion quota, speculative audits or duplicate reporting when no meaningful improvement is evident.
 
 | Task | Read |
 |---|---|
 | Coding or research | standards/engineering.md |
 | Branch/PR/merge/cleanup | workflows/branch-lifecycle.md |
+| Integration queue or source handoff | workflows/continuous-integration.md |
 | Planning or handoff | workflows/work-management.md |
 | Testing or release | workflows/qa.md |
 | Minecraft work | profiles/minecraft.md |
