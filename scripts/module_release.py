@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Trusted release preparation and verification for Tyr-owned module repositories."""
+import datetime as dt
 import hashlib
 import json
 import os
@@ -52,7 +53,11 @@ def stage_request(e):
     repo, mod = identity(e)
     require(e["MODE"] == "stage", "Stage mode required")
     require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e["GITHUB_REF"] == "refs/heads/main", "Owner dispatch on main required")
-    require(e["GITHUB_ACTOR"] == e["GITHUB_TRIGGERING_ACTOR"] == "heatwaveqc", "Only repository owner may stage or retry")
+    if e.get("BRIDGE_REQUEST"):
+        from module_dispatch import verify_bridge_request
+        verify_bridge_request(e, api, dt.datetime.now(dt.timezone.utc))
+    else:
+        require(e["GITHUB_ACTOR"] == e["GITHUB_TRIGGERING_ACTOR"] == "heatwaveqc", "Only repository owner may stage or retry")
     require(e.get("RELEASE_ENABLED") == "true", "Distribution not enabled after rights review")
     require(SHA.fullmatch(e.get("SOURCE_SHA", "")) and e["SOURCE_SHA"] == e["GITHUB_SHA"], "Exact dispatched main source SHA required")
     valid_version(e["VERSION"])
@@ -64,20 +69,24 @@ def main_current(repo, sha):
     require(api(f"repos/{repo}/git/ref/heads/main")["object"]["sha"] == sha, "Main moved; request fresh release approval")
 
 def verify_ci(e):
-    repo, _ = stage_request(e)
+    stage_request(e)
+    return verify_main_ci(e, api)
+
+def verify_main_ci(e, read):
+    repo = e["GITHUB_REPOSITORY"]
     sha, run = e["SOURCE_SHA"], e["CI_RUN_ID"]
-    main_current(repo, sha)
-    r = api(f"repos/{repo}/actions/runs/{run}")
+    require(read(f"repos/{repo}/git/ref/heads/main")["object"]["sha"] == sha, "Main moved; request fresh approval")
+    r = read(f"repos/{repo}/actions/runs/{run}")
     require(r["head_sha"] == sha and r["head_branch"] == "main" and r["event"] == "push" and r["path"] == ".github/workflows/module-ci.yml" and r["status"] == "completed" and r["conclusion"] == "success", "CI run must be successful main module CI for exact source")
     pin = e["CI_PIN"]
     ref = f"heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@{pin}"
     require(any(w["path"] == ref and w["sha"] == pin for w in r.get("referenced_workflows", [])), "CI workflow pin mismatch")
     attempt = r["run_attempt"]
-    j = api(f"repos/{repo}/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")
+    j = read(f"repos/{repo}/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")
     jobs = j["jobs"]
     require(j["total_count"] == len(jobs) and any(x["name"] == "module / verify" for x in jobs), "Incomplete module CI job coverage")
     require(all(x["conclusion"] == "success" and x["steps"] and all(y["conclusion"] == "success" for y in x["steps"]) for x in jobs), "CI contains failed, missing or skipped checks")
-    a = api(f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100")
+    a = read(f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100")
     require(a["total_count"] == len(a["artifacts"]), "Incomplete CI artifact inventory")
     evidence = [x for x in a["artifacts"] if x["name"] == f"module-ci-evidence-{run}-{attempt}" and not x["expired"] and x["size_in_bytes"] > 0]
     require(len(evidence) == 1, "Exact CI evidence unavailable")
@@ -127,7 +136,7 @@ def prepare(e, dest):
                     build=dict(java=21, gradle=e["GRADLE_VERSION"], command="gradle --no-daemon --rerun-tasks check jar",
                                inputs={n: sha256(Path(n)) for n in ("build.gradle", "settings.gradle", "gradle.properties") if Path(n).is_file()}),
                     native_dependencies=m.get("dependencies", {}).get(mod, []), license=m["license"], junit=counts,
-                    main_ci=ci, release_run=int(e["GITHUB_RUN_ID"]), release_attempt=int(e["GITHUB_RUN_ATTEMPT"]),
+                    main_ci=ci, bridge_request=e.get("BRIDGE_REQUEST", ""), release_run=int(e["GITHUB_RUN_ID"]), release_attempt=int(e["GITHUB_RUN_ATTEMPT"]),
                     jar=dict(name=jar.name, sha256=sha256(jar), bytes=jar.stat().st_size))
     (dest / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True)+"\n", encoding="utf-8")
     (dest / SUMS).write_text(sums_text(dest, jar.name), encoding="utf-8")
@@ -174,7 +183,7 @@ def stage(e, root):
     ci = verify_ci(e)
     version, sha = e["VERSION"], e["SOURCE_SHA"]
     m = validate_payload(root, repo, mod, version, sha)
-    require(m["main_ci"] == ci and m["release_run"] == int(e["GITHUB_RUN_ID"]) and m["release_attempt"] == int(e["GITHUB_RUN_ATTEMPT"]), "Staging receipt does not match current approved run")
+    require(m.get("bridge_request", "") == e.get("BRIDGE_REQUEST", "") and m["main_ci"] == ci and m["release_run"] == int(e["GITHUB_RUN_ID"]) and m["release_attempt"] == int(e["GITHUB_RUN_ATTEMPT"]), "Staging receipt does not match current approved run")
     require(api(f"repos/{repo}/git/commits/{sha}")["tree"]["sha"] == m["source_tree"], "Source tree mismatch")
     tag = m["tag"]
     require_new_version(repo, tag)

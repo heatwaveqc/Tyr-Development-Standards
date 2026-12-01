@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Narrow owner-authorized module release dispatch; never execute comment text."""
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+
+OWNER = "heatwaveqc"
+OWNER_ID = 22598785
+SHA = r"[0-9a-f]{40}"
+NUMBER = r"[1-9][0-9]*"
+ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
+WORKFLOW = ".github/workflows/release.yml"
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+def owner(user):
+    return user.get("login") == OWNER and user.get("id") == OWNER_ID and user.get("type") == "User"
+
+def parse(body):
+    import module_release as release
+    match = re.fullmatch(r"/tyr (check|stage) ("+SHA+r") ([A-Za-z0-9.-]+) ("+NUMBER+r")", body.strip())
+    require(match, "Expected /tyr check|stage <SHA> <version> <CI-run-ID>")
+    mode, sha, version, run = match.groups()
+    release.valid_version(version)
+    return dict(mode=mode, source_sha=sha, version=version, ci_run_id=run)
+
+def console(repo, issue):
+    require(re.fullmatch(r"heatwaveqc/[A-Za-z0-9._-]+", repo), "Invalid repository")
+    require(re.fullmatch(NUMBER, str(issue)), "Invalid console issue")
+
+def live_comment(api, repo, issue, comment_id, now, expected=None):
+    console(repo, issue)
+    require(re.fullmatch(NUMBER, str(comment_id)), "Invalid comment ID")
+    c = api(f"repos/{repo}/issues/comments/{comment_id}")
+    require(c["id"] == int(comment_id) and c["issue_url"] == f"https://api.github.com/repos/{repo}/issues/{issue}" and c["author_association"] == "OWNER" and owner(c["user"]) and c["created_at"] == c["updated_at"], "Comment identity/provenance changed")
+    require(expected is None or c["body"] == expected, "Comment body changed")
+    timestamp = dt.datetime.fromisoformat(c["created_at"].replace("Z", "+00:00"))
+    require(dt.timedelta(0) <= now-timestamp <= dt.timedelta(minutes=30), "Request expired; obtain fresh approval")
+    i = api(f"repos/{repo}/issues/{issue}")
+    require(i["state"] == "open" and not i.get("pull_request"), "Console not an open ordinary issue")
+    return parse(c["body"])
+
+def validate_event(event, repo, issue):
+    console(repo, issue)
+    r, i, c = event["repository"], event["issue"], event["comment"]
+    require(event["action"] == "created" and r["full_name"] == repo and r["owner"]["id"] == OWNER_ID and i["number"] == int(issue) and i["state"] == "open" and not i.get("pull_request") and c["author_association"] == "OWNER" and owner(c["user"]) and owner(event["sender"]) and isinstance(c["id"], int), "Untrusted dispatch event")
+    return parse(c["body"])
+
+def receipt_ref(comment_id):
+    require(re.fullmatch(NUMBER, str(comment_id)), "Invalid receipt ID")
+    return "refs/tags/tyr-release-request/"+str(comment_id)
+
+def verify_bridge_request(e, api, now):
+    """Called at preflight, artifact preparation and final draft staging."""
+    repo, issue, comment = e["GITHUB_REPOSITORY"], e.get("CONSOLE_ISSUE", ""), e.get("BRIDGE_REQUEST", "")
+    require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e["GITHUB_REF"] == "refs/heads/main" and e.get("GITHUB_RUN_ATTEMPT") == "1", "Bridge requires first main dispatch attempt")
+    require(e["GITHUB_ACTOR"] == e["GITHUB_TRIGGERING_ACTOR"] and e["GITHUB_ACTOR"] in ("github-actions[bot]", OWNER), "Unexpected bridge actor")
+    req = live_comment(api, repo, issue, comment, now)
+    require(req == dict(mode="stage", source_sha=e["SOURCE_SHA"], version=e["VERSION"], ci_run_id=e["CI_RUN_ID"]), "Owner request differs from dispatch")
+    ref = receipt_ref(comment)
+    obj = api(f"repos/{repo}/git/ref/{ref.removeprefix('refs/')}")["object"]
+    require(obj["type"] == "commit" and obj["sha"] == req["source_sha"], "Missing or mismatched atomic receipt")
+    # Dispatch cannot be replayed via workflow reruns or a second run for this receipt.
+    title = f"Tyr release stage {req['source_sha']} {comment}"
+    runs = api(f"repos/{repo}/actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha={req['source_sha']}&per_page=100")
+    require(runs["total_count"] == len(runs["workflow_runs"]), "Incomplete dispatch run inventory")
+    matches = [r for r in runs["workflow_runs"] if r["display_title"] == title]
+    require(len(matches) == 1 and str(matches[0]["id"]) == e["GITHUB_RUN_ID"] and matches[0]["run_attempt"] == 1, "Ambiguous or replayed dispatch receipt")
+
+def no_active(api, repo):
+    for status in ACTIVE:
+        r = api(f"repos/{repo}/actions/workflows/release.yml/runs?event=workflow_dispatch&status={status}&per_page=100")
+        require(r["total_count"] == len(r["workflow_runs"]), "Incomplete active run inventory")
+        require(not r["workflow_runs"], "Module release workflow already active")
+
+def post(path, body):
+    subprocess.run(["gh","api","--method","POST",path,"--input","-"],input=json.dumps(body),text=True,check=True)
+
+def execute(event, e, api, write, now):
+    import module_release as release
+    repo, issue = e["GITHUB_REPOSITORY"], e["CONSOLE_ISSUE"]
+    require(e["GITHUB_EVENT_NAME"] == "issue_comment" and e["GITHUB_REF"] == "refs/heads/main" and e["GITHUB_RUN_ATTEMPT"] == "1", "Wrong event or rerun")
+    req = validate_event(event, repo, issue)
+    cid = event["comment"]["id"]
+    require(live_comment(api, repo, issue, cid, now, event["comment"]["body"]) == req, "Live request mismatch")
+    require(e.get("RELEASE_ENABLED") == "true", "Release enablement not configured")
+    inputs = dict(e, SOURCE_SHA=req["source_sha"], VERSION=req["version"], CI_RUN_ID=req["ci_run_id"])
+    require(e["GITHUB_SHA"] == req["source_sha"], "Bridge source does not match requested main")
+    ci = release.verify_main_ci(inputs, api)
+    release.require_new_version(repo, "v"+req["version"])
+    no_active(api, repo)
+    release.main_current(repo, req["source_sha"])
+    if req["mode"] == "check":
+        return dict(status="CHECK-PASS", request=req, ci=ci, dispatched=False)
+    write(f"repos/{repo}/git/refs", dict(ref=receipt_ref(cid),sha=req["source_sha"]))
+    release.main_current(repo, req["source_sha"])
+    no_active(api, repo)
+    write(f"repos/{repo}/actions/workflows/release.yml/dispatches", dict(ref="main",inputs=dict(mode="stage",source_sha=req["source_sha"],version=req["version"],ci_run_id=req["ci_run_id"],bridge_request=str(cid))))
+    return dict(status="DISPATCH-ACCEPTED",request=req,ci=ci,comment_id=cid,dispatched=True)
+
+if __name__ == "__main__":
+    import module_release as release
+    event = json.load(open(os.environ["GITHUB_EVENT_PATH"],encoding="utf-8"))
+    result = execute(event, os.environ, release.api, post, dt.datetime.now(dt.timezone.utc))
+    print(json.dumps(result, indent=2))

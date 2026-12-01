@@ -1,0 +1,39 @@
+name: Owner-authorized module dispatch
+on:
+  workflow_call:
+    inputs:
+      console_issue:
+        required: true
+        type: string
+      ci_pin:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  dispatch:
+    if: ${{ github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.number == fromJSON(inputs.console_issue) && !github.event.issue.pull_request && github.event.comment.author_association == 'OWNER' && github.event.comment.user.id == 22598785 && github.event.sender.id == 22598785 && startsWith(github.event.comment.body, '/tyr ') && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: tyr-module-dispatch
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+      issues: read
+    steps:
+      - name: Checkout immutable trusted dispatch tooling
+        uses: actions/checkout@v4
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: d6725412068456503df0a26031b4eb20354a6904
+          path: tools
+          persist-credentials: false
+      - name: Validate exact command and dispatch only approved release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONSOLE_ISSUE: ${{ inputs.console_issue }}
+          CI_PIN: ${{ inputs.ci_pin }}
+          RELEASE_ENABLED: ${{ vars.TYR_RELEASE_ENABLED }}
+        run: python3 tools/scripts/module_dispatch.py
