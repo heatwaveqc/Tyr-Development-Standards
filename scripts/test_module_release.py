@@ -1,0 +1,126 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import zipfile
+
+import module_release as m
+
+REPO = "heatwaveqc/Garden-of-Friendship"
+MOD = "tmm_friendship_garden"
+SHA = "a" * 40
+TREE = "b" * 40
+PIN = "c" * 40
+VERSION = "0.1.0-dev"
+META = f'''modLoader="javafml"
+license="MIT"
+[[mods]]
+modId="{MOD}"
+version="{VERSION}"
+[[dependencies.{MOD}]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+'''
+
+def request():
+    return dict(GITHUB_REPOSITORY=REPO, MOD_ID=MOD, MODE="stage",
+                GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                GITHUB_ACTOR="heatwaveqc", GITHUB_TRIGGERING_ACTOR="heatwaveqc",
+                RELEASE_ENABLED="true", SOURCE_SHA=SHA, GITHUB_SHA=SHA, VERSION=VERSION,
+                CI_RUN_ID="123", CI_PIN=PIN, GITHUB_RUN_ID="456", GITHUB_RUN_ATTEMPT="1")
+
+class ReleaseTests(unittest.TestCase):
+    def test_version(self):
+        for v in ["0.1.0-dev", "1.2.3", "1.2.3-rc.1"]:
+            self.assertEqual(m.valid_version(v), v)
+        for v in ["v1.0.0", "../1.0.0", "01.2.3", "1.2.3-01", "1.2", "latest", "1.2.3+bad"]:
+            with self.subTest(v=v), self.assertRaises(ValueError):
+                m.valid_version(v)
+
+    def test_stage_gate(self):
+        self.assertEqual(m.stage_request(request()), (REPO, MOD))
+        for key, value in [
+            ("MODE","rehearse"), ("GITHUB_EVENT_NAME","pull_request"),
+            ("GITHUB_REF","refs/heads/feature"), ("GITHUB_ACTOR","other"),
+            ("GITHUB_TRIGGERING_ACTOR","other"), ("RELEASE_ENABLED",""),
+            ("SOURCE_SHA","d"*40), ("CI_RUN_ID",""), ("CI_PIN","main"),
+            ("VERSION","latest"), ("GITHUB_REPOSITORY","other/product")
+        ]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                m.stage_request(dict(request(), **{key: value}))
+
+    def test_ci_gate(self):
+        run = dict(head_sha=SHA, head_branch="main", event="push",
+                   path=".github/workflows/module-ci.yml", status="completed",
+                   conclusion="success", run_attempt=1, referenced_workflows=[
+                       dict(path=f"heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@{PIN}", sha=PIN)])
+        jobs = dict(total_count=1, jobs=[dict(name="module / verify", conclusion="success",
+                                               steps=[dict(conclusion="success")])])
+        artifacts = dict(total_count=1, artifacts=[dict(name="module-ci-evidence-123-1",
+                                    expired=False, size_in_bytes=10, id=789)])
+        with patch.object(m, "api", side_effect=[dict(object=dict(sha=SHA)),run,jobs,artifacts]):
+            self.assertEqual(m.verify_ci(request())["artifact_id"],789)
+        for bad in [dict(run, head_sha="e"*40), dict(run, conclusion="failure"), dict(run, event="pull_request"), dict(run, referenced_workflows=[])]:
+            with patch.object(m, "api", side_effect=[dict(object=dict(sha=SHA)),bad]), self.assertRaises(ValueError):
+                m.verify_ci(request())
+        with patch.object(m, "api", side_effect=[dict(object=dict(sha="e"*40))]), self.assertRaises(ValueError):
+            m.verify_ci(request())
+        with patch.object(m, "api", side_effect=[dict(object=dict(sha=SHA)),run,
+                   dict(total_count=1,jobs=[dict(name="module / verify",conclusion="success",steps=[dict(conclusion="skipped")])])]), self.assertRaises(ValueError):
+            m.verify_ci(request())
+
+    def test_duplicate_version(self):
+        with patch.object(m, "existing_release", return_value=[dict(draft=True)]), self.assertRaises(ValueError):
+            m.require_new_version(REPO,"v"+VERSION)
+        with patch.object(m, "existing_release", return_value=[]), patch.object(m, "api", return_value=[dict(ref="refs/tags/v"+VERSION)]), self.assertRaises(ValueError):
+            m.require_new_version(REPO,"v"+VERSION)
+        with patch.object(m, "existing_release", return_value=[]), patch.object(m, "api", return_value=[]):
+            m.require_new_version(REPO,"v"+VERSION)
+
+    def fixture(self, root):
+        name=f"{MOD}-{VERSION}.jar"
+        jar=root/name
+        with zipfile.ZipFile(jar,"w") as z:
+            z.writestr("META-INF/neoforge.mods.toml", META)
+        native=m.metadata(jar,MOD,VERSION)
+        manifest=dict(schema=1,repository=REPO,mod_id=MOD,version=VERSION,tag="v"+VERSION,
+                      source_sha=SHA,source_tree=TREE,main_ci=dict(run=123),
+                      native_dependencies=native["dependencies"][MOD],license="MIT",
+                      junit=dict(tests=2,skipped=0,errors=0,failures=0),
+                      jar=dict(name=name,bytes=jar.stat().st_size,sha256=m.sha256(jar)))
+        (root/m.MANIFEST).write_text(json.dumps(manifest))
+        (root/m.SUMS).write_text(m.sums_text(root,name))
+        return jar,manifest
+
+    def test_payload_integrity(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            jar,manifest=self.fixture(root)
+            self.assertEqual(m.validate_payload(root,REPO,MOD,VERSION,SHA)["jar"]["name"],jar.name)
+            with self.assertRaises(ValueError):
+                m.validate_payload(root,REPO,MOD,VERSION,"f"*40)
+            (root/"unexpected").write_text("bad")
+            with self.assertRaises(ValueError):
+                m.validate_payload(root,REPO,MOD,VERSION)
+            (root/"unexpected").unlink()
+            with jar.open("ab") as f:
+                f.write(b"changed")
+            with self.assertRaises(ValueError):
+                m.validate_payload(root,REPO,MOD,VERSION)
+
+    def test_metadata_and_manifest_mismatch(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            jar,manifest=self.fixture(root)
+            manifest["native_dependencies"]=[]
+            (root/m.MANIFEST).write_text(json.dumps(manifest))
+            (root/m.SUMS).write_text(m.sums_text(root,jar.name))
+            with self.assertRaises(ValueError):
+                m.validate_payload(root,REPO,MOD,VERSION)
+            with self.assertRaises(ValueError):
+                m.metadata(jar,MOD,"1.0.0")
+
+if __name__=="__main__":
+    unittest.main()
