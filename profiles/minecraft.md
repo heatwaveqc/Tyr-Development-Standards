@@ -6,3 +6,5 @@ For rolling Prism/launcher download channels, apply the [rolling download public
 For Packwiz-based integration, use the [Packwiz integration profile](minecraft-packwiz.md). Generated lock reconciliation never grants authority to alter pins or source ownership, assemble, boot or release.
 
 Registry surveys and registry-backed research must follow [Minecraft registry index v1](../standards/minecraft-registry-index.md): exact installed snapshot, normalized SQLite and small deterministic JSON projections, evidence/coverage, immutable provenance and refresh/diff. Use existing authorized captures; this does not authorize new game launches or builds.
+
+For Tyr-owned Minecraft modules, follow the [item and recipe discoverability contract](minecraft-discoverability.md). Adopting a standards revision does not by itself authorize changing a published mod's dependencies or installing a new library artifact.
