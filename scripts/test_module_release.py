@@ -122,5 +122,27 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.metadata(jar,MOD,"1.0.0")
 
+    def test_draft_readback_delayed_visibility(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            self.fixture(root)
+            assets=[dict(name=p.name,size=p.stat().st_size,digest="sha256:"+m.sha256(p),state="uploaded") for p in root.iterdir()]
+            row=dict(draft=True,tag_name="v"+VERSION,target_commitish=SHA,body="exact notes",prerelease=True,assets=assets)
+            sleep=unittest.mock.Mock()
+            with patch.object(m,"existing_release",side_effect=[[],[dict(row,assets=assets[:1])],[row]]) as read:
+                self.assertEqual(m.verify_created_draft(REPO,"v"+VERSION,SHA,"exact notes",root,sleep=sleep),row)
+                self.assertEqual(read.call_count,3)
+                self.assertEqual(sleep.call_count,2)
+            for bad in [dict(row,target_commitish="f"*40),dict(row,draft=False),dict(row,body="other build"),dict(row,assets=[dict(assets[0],digest="sha256:"+"0"*64)]),dict(row,assets=[dict(assets[0],name="unexpected")])]:
+                with patch.object(m,"existing_release",return_value=[bad]) as read,self.assertRaises(ValueError):
+                    m.verify_created_draft(REPO,"v"+VERSION,SHA,"exact notes",root,sleep=sleep)
+                    self.fail("Conflicting identity must not pass")
+                self.assertEqual(read.call_count,1)
+            with patch.object(m,"existing_release",return_value=[row,row]),self.assertRaises(ValueError):
+                m.verify_created_draft(REPO,"v"+VERSION,SHA,"exact notes",root,sleep=sleep)
+            with patch.object(m,"existing_release",return_value=[]) as read,self.assertRaises(ValueError):
+                m.verify_created_draft(REPO,"v"+VERSION,SHA,"exact notes",root,attempts=3,sleep=sleep)
+            self.assertEqual(read.call_count,3)
+
 if __name__=="__main__":
     unittest.main()
