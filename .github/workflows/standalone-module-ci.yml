@@ -1,0 +1,77 @@
+name: Standalone Minecraft module CI
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -f build.gradle
+          git show -s --format='commit=%H tree=%T parents=%P' HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile, run module checks, build local JAR
+        run: gradle --no-daemon --rerun-tasks check jar
+      - name: Verify tests and record artifact provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-evidence
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, xml.etree.ElementTree as ET
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+          reports = sorted(pathlib.Path("build/test-results/test").glob("TEST-*.xml"))
+          counts = dict(tests=0, failures=0, errors=0, skipped=0)
+          for path in reports:
+              root = ET.parse(path).getroot()
+              for key in counts:
+                  counts[key] += int(root.attrib.get(key, "0"))
+          if not reports or counts["tests"] <= counts["skipped"] or counts["failures"] or counts["errors"]:
+              raise SystemExit("Missing passing JUnit evidence or failed tests: " + str(counts))
+          jars = sorted(pathlib.Path("build/libs").glob("*.jar"))
+          if not jars:
+              raise SystemExit("Missing module JAR")
+          receipt = dict(repository=os.environ["GITHUB_REPOSITORY"], commit=git("rev-parse","HEAD"),
+                         tree=git("rev-parse","HEAD^{tree}"), parents=git("show","-s","--format=%P","HEAD").split(),
+                         run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                         command="gradle --no-daemon --rerun-tasks check jar", junit=counts,
+                         jars=[dict(name=p.name, bytes=p.stat().st_size, sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in jars])
+          if any(j["bytes"] == 0 for j in receipt["jars"]):
+              raise SystemExit("Empty module JAR")
+          pathlib.Path("ci-evidence/receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          print(json.dumps(receipt, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write("### Standalone module checks\n\n")
+              out.write("Commit: `" + receipt["commit"] + "`\n\n")
+              out.write("JUnit: " + str(counts) + "\n\n")
+              out.write("Local JAR checksums recorded; no release or binary upload.\n")
+          PY
+      - name: Retain verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: module-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ci-evidence/receipt.json
+            build/test-results/test/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 30
