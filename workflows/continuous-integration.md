@@ -25,7 +25,7 @@ numbers (empty array when none), accountable workstream, canonical acceptance
 issue and concrete scope. Keep human notes for design evidence, changed paths,
 checks, exceptions, runtime QA, and next action. The block is a source handoff,
 not an approval, CI receipt, merge command or release authorization. Update it
-when the head or target changes. Non-draft plus the existing
+when the head or target changes. Cross-repository dependencies belong in explicit linked issue/PR notes with artifact receipts per [upstream/downstream workflow](upstream-downstream.md); never put foreign PR numbers in the same-repository `depends_on` array. Non-draft plus the existing
 `status: ready-for-integration` label is required for the new queue. Never infer
 completion from stale comments; missing/invalid handoffs remain visible as
 legacy/needs-handoff. No blanket conversion of legacy drafts.

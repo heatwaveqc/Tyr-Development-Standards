@@ -1,6 +1,6 @@
 # Standalone Tyr module release infrastructure
 
-This is a release preparation mechanism, not release authority. Keep CI and distribution separate. No release on push, PR or tag creation. Product authors own version changes and changelogs; pack integrators own dependency selection and runtime acceptance.
+This is a release preparation mechanism, not release authority. Keep CI and distribution separate. No release on push, PR or tag creation. Product authors own version changes and changelogs; pack integrators own dependency selection and runtime acceptance. For [cross-repository features](../workflows/upstream-downstream.md), an explicitly authorized development dependency release may precede consumer gameplay acceptance: establish applicable module CI, API/contract tests and verified artifact delivery, record runtime limitations and linked downstream QA, and never claim gameplay readiness on that basis.
 
 ## Version and artifact contract
 - Use an independently versioned native module, MAJOR.MINOR.PATCH or prerelease (e.g. 0.1.0-dev, 0.1.0-rc.1). Commit the version in its actual Gradle/metadata sources before staging. Tag `v<version>`, asset `<mod_id>-<version>.jar`. Never reuse or replace a version/tag; corrective work gets a new version.
