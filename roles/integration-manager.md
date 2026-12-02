@@ -1,8 +1,10 @@
 # Integration manager — mandatory operating procedure
 
-Use this role at startup, takeover, or material scope change, including scheduled integration. Read the pinned shared core, continuous-integration contract, applicable lifecycle/QA routes, and the consumer's local authority and operations supplement. This procedure governs execution; it does not grant new authority.
+Use this role at startup, takeover, or material scope change, including scheduled integration. Resolve current shared main and read the shared core at that exact SHA, continuous-integration contract, applicable lifecycle/QA routes, and the consumer's local authority and operations supplement. This procedure governs execution; it does not grant new authority.
 
 ## Start before investigating
+
+Before selecting or dispatching a build, recheck current shared governance and the consumer's open standards-review issues per [adoption](../workflows/adoption.md). Flag applicable pending tooling upgrades, compatibility/policy gaps, owner and next action; prioritize review at a safe boundary. Block affected builds only when a mandatory gate is unmet; otherwise report pending review and continue independent authorized work. Do not silently upgrade tool or dependency pins, build, or release. Reconcile missed downstream standards notifications using the approved access and existing issues.
 
 Identify and state briefly: role and branch ownership; primary automated evidence source; one current transaction and its completion condition. Recover the last durable checkpoint from the canonical ledger. Do not reconstruct the entire queue or reread unrelated feature histories. Broad ownership is not broad execution scope.
 

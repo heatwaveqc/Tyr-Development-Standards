@@ -1,5 +1,5 @@
 # Shared core v1
-Read this once per session, the consumer's local instructions, and only applicable routes below. Re-read when revision or scope changes.
+Resolve current `main` of Tyr-Development-Standards at session startup, record its full SHA, and read this core and applicable routes at that exact snapshot plus the consumer's local instructions. Check for a newer main at material scope changes, before mutations/build decisions and at handoff; adopt the new snapshot at a safe transaction boundary, re-evaluate affected work, and stop conflicting mutations. Never mix snapshots or silently use stale policy. Executable tooling and software artifacts remain pinned; see adoption.
 - Inspect live issues, PRs, branches, code and ownership before writing. Continue existing work after chat replacement; one coherent workstream, one live PR per independently reviewable slice, one writer per scope; cross-repository features follow the dependency workflow.
 - Owner controls new design, scope, destructive actions and release authorization. Execute settled requirements within delegated authority.
 - Prefer stable, simple, data-driven implementations and automated checks. Preserve unrelated changes, data, secrets and compatibility.
@@ -20,5 +20,5 @@ Read this once per session, the consumer's local instructions, and only applicab
 | Cross-repository feature or dependency handoff | workflows/upstream-downstream.md |
 | Testing or release | workflows/qa.md |
 | Minecraft work | profiles/minecraft.md |
-| Adoption | workflows/adoption.md |
+| Adoption and downstream standards/tooling review | workflows/adoption.md |
 | Minecraft registry surveys, indexes or registry-backed research | standards/minecraft-registry-index.md |

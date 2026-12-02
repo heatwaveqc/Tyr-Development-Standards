@@ -1,9 +1,9 @@
 # Agent bootstrap
 Shared repository: heatwaveqc/Tyr-Development-Standards
-Revision: REPLACE_WITH_FULL_COMMIT_SHA
+Governance ref: main (resolve full SHA at session startup)
 Profile: REPLACE_WITH_PROFILE_OR_NONE
 
-Before mutations retrieve shared AGENTS.md at pinned revision, applicable routes, and local instructions. Use connector or exact local snapshot. If unavailable report blocker and stop affected mutations.
+Resolve current shared main SHA at startup; read AGENTS.md and applicable routes at that exact snapshot plus local instructions. Recheck before mutations/build decisions, scope changes and handoff; reload at a safe transaction boundary. Follow workflows/adoption.md for downstream review. If unavailable stop affected mutations. Keep executable tooling and software artifact pins immutable.
 
 ## Local contract
 - Purpose and scope:
