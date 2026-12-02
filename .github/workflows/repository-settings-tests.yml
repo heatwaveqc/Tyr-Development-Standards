@@ -4,6 +4,8 @@ on:
     paths:
       - 'scripts/provision_repository_settings.py'
       - 'scripts/test_provision_repository_settings.py'
+      - 'scripts/provision_release_settings.py'
+      - 'scripts/test_provision_release_settings.py'
       - '.github/workflows/repository-settings-tests.yml'
 permissions:
   contents: read
@@ -17,4 +19,4 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s scripts -p test_provision_repository_settings.py -v
+      - run: python -m unittest discover -s scripts -p 'test_provision_*settings.py' -v

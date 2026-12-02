@@ -13,3 +13,26 @@ The first command is read-only. The second re-plans, prints exact operations and
 Fails closed on changed template policy, absent required green checks, other/classic rules or divergent selected Actions policy; never overwrite existing rules. Existing matching configurations are no-ops. It intentionally uses separate API calls, not an atomic transaction: an interrupted Actions policy change may require owner review in Settings > Actions > General, and a failed create-only operation requires readback, not blind retries. Inspect actual state after an error. No automatic release, retry, deletion or rollback that would weaken security. Owner must verify that existing local branches/PRs and dependencies permit these settings before applying.
 
 GitHub API reference: https://docs.github.com/en/rest/repos/rules , https://docs.github.com/en/rest/actions/permissions , https://docs.github.com/en/rest/issues/labels .
+
+
+## Release safeguards (separate from general settings)
+
+Run the companion owner-local script to audit or provision the five existing standalone mods:
+
+```powershell
+python scripts/provision_release_settings.py
+python scripts/provision_release_settings.py --apply
+```
+
+This enables release immutability and creates a missing main-only `tyr-release` deployment environment/branch rule. A new environment has no extra reviewer requirement; existing environment protection rules are preserved, and conflicting branch/tag policies stop for manual review. The immutable-release GET documents 404 for disabled; lack of admin access can also mask state, so the script verifies a successful enabled readback after PUT. It never interprets a denied request as successful configuration. Only established standalone products are included; template, modpacks (including mutable rolling channels), active migrations and concept repos remain excluded. No parallel administrative edits during execution.
+
+The default run does **not** create or change `TYR_RELEASE_ENABLED`. Once the owner has reviewed distribution rights for the exact current product source and recorded the evidence in a product issue, opt in **one product at a time**, e.g.:
+
+```powershell
+python scripts/provision_release_settings.py --repo Tyr-Library --enable-release --rights-issue 11
+python scripts/provision_release_settings.py --repo Tyr-Library --enable-release --rights-issue 11 --apply
+```
+
+The example does not assert Library issue #11 is complete. The script requires explicit owner attestation of the displayed source SHA, exact green main checks, live main-only environment and immutable-release readback before opt-in. It does not adjudicate copyright or substitute for documented rights clearance. Ordinary security provisioning never enables distribution. Existing true/false values are preserved unless individually authorized. No draft stage or public release is performed; all exact per-version release gates continue to apply.
+
+The script uses GitHub's documented repository immutable-release, deployment environment/branch policy and Actions variable endpoints. All operations are owner-local; no new PAT/secret in CI. If administrative permissions are missing or a partial apply stops, inspect the live settings and repeat the read-only plan before another authorized apply.
