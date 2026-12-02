@@ -1,6 +1,6 @@
 # Shared core v1
 Read this once per session, the consumer's local instructions, and only applicable routes below. Re-read when revision or scope changes.
-- Inspect live issues, PRs, branches, code and ownership before writing. Continue existing work after chat replacement; one coherent workstream, one live PR, one writer.
+- Inspect live issues, PRs, branches, code and ownership before writing. Continue existing work after chat replacement; one coherent workstream, one live PR per independently reviewable slice, one writer per scope; cross-repository features follow the dependency workflow.
 - Owner controls new design, scope, destructive actions and release authorization. Execute settled requirements within delegated authority.
 - Prefer stable, simple, data-driven implementations and automated checks. Preserve unrelated changes, data, secrets and compatibility.
 - Separate source readiness, integration, runtime acceptance and release. Report actual evidence, not inferred success.
@@ -17,6 +17,7 @@ Read this once per session, the consumer's local instructions, and only applicab
 | Integration queue or source handoff | workflows/continuous-integration.md |
 | Acting as designated integration manager (live, scheduled, or replacement) | roles/integration-manager.md + consumer operations supplement |
 | Planning or handoff | workflows/work-management.md |
+| Cross-repository feature or dependency handoff | workflows/upstream-downstream.md |
 | Testing or release | workflows/qa.md |
 | Minecraft work | profiles/minecraft.md |
 | Adoption | workflows/adoption.md |
