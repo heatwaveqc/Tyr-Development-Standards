@@ -13,6 +13,7 @@ Resolve current `main` of Tyr-Development-Standards at session startup, record i
 | Task | Read |
 |---|---|
 | Coding or research | standards/engineering.md |
+| Designing new classes or capabilities | docs/class-catalog.md (central Library index; targeted reuse check) |
 | Branch/PR/merge/cleanup | workflows/branch-lifecycle.md |
 | Integration queue or source handoff | workflows/continuous-integration.md |
 | Acting as designated integration manager (live, scheduled, or replacement) | roles/integration-manager.md + consumer operations supplement |
