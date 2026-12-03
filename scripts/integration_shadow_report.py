@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.error import HTTPError
 
 # Historical exact ordinary PR job, not a live candidate or authority.
 HISTORICAL_JOB = 144520699791
@@ -27,15 +28,163 @@ def revision(path):
     return subprocess.check_output(["git","-C",str(path),"rev-parse","HEAD"],
                                    text=True,timeout=15).strip()
 
+class ProbeHold(ValueError):
+    """Only locally generated diagnostic codes, never arbitrary API prose."""
+
+def read_native_log(repo, token, jid, max_log):
+    require(repo=="heatwaveqc/Tyr-Development-Standards" and type(jid) is int and jid>0,
+            "invalid native job identity")
+    try:
+        raw=subprocess.check_output(
+            ["gh","api","--allow-escape-sequences",f"repos/{repo}/actions/jobs/{jid}/logs"],
+            env=dict(os.environ,GH_TOKEN=token),stderr=subprocess.DEVNULL,timeout=60)
+    except subprocess.TimeoutExpired:
+        raise ProbeHold("job-log-timeout") from None
+    except (OSError,subprocess.CalledProcessError):
+        raise ProbeHold("job-log-transport-failed") from None
+    require(isinstance(raw,bytes),"invalid job log bytes")
+    if len(raw)>max_log:
+        raise ProbeHold("job-log-size-limit")
+    return raw
+
+def flag(value):
+    return "yes" if value else "no"
+
+def shape_rules(rows,expected,ruleset_id,repo,effective):
+    """Bounded known-field presence/equality only; do not echo API values."""
+    if not isinstance(rows,list):
+        return "list=no"
+    known=("deletion","non_fast_forward","pull_request","required_status_checks")
+    result=["count="+str(min(len(rows),101)),"list=yes"]
+    if not all(isinstance(r,dict) for r in rows):
+        return " ".join(result+["objects=no"])
+    result.append("known-types="+flag(all(r.get("type") in known for r in rows)))
+    result.append("type-set-match="+flag(len(rows)==4 and
+                  all(sum(r.get("type")==k for r in rows)==1 for k in known)))
+    if effective:
+        for field,want in (("ruleset_id",ruleset_id),("ruleset_source_type","Repository"),
+                           ("ruleset_source",repo)):
+            result.append(field+"-present="+flag(all(field in r for r in rows)))
+            result.append(field+"-match="+flag(all(r.get(field)==want for r in rows)))
+    for k in known:
+        matches=[r for r in rows if r.get("type")==k]
+        if len(matches)!=1:
+            continue
+        p=matches[0].get("parameters",{})
+        want=expected[k]
+        result.append(k+"-params-match="+flag(p==want))
+        if isinstance(p,dict):
+            result.append(k+"-extra-fields="+str(min(len(set(p)-set(want)),101)))
+            # Only keys from the reviewed trusted baseline may be named.
+            for field in sorted(want):
+                if field not in p:
+                    result.append(k+"-missing-"+field)
+                elif p[field]!=want[field]:
+                    result.append(k+"-different-"+field)
+        else:
+            result.append(k+"-params-object=no")
+    return " ".join(result)
+
+class ProtectionTrace:
+    """Trace the actual pinned baseline validator's reads, not another gate."""
+    def __init__(self,api,cfg):
+        self.api=api
+        self.root=api.root
+        self.repo=cfg["repository"]
+        self.b=cfg["baseline"]
+        self.expected={r["type"]:r.get("parameters",{}) for r in self.b["rules"]}
+        self.stage="baseline-config"
+        self.events=[]
+    def get(self,path):
+        stages={"":"repository","/branches/main":"branch",
+                "/rulesets/"+str(self.b["ruleset_id"]):"ruleset-detail"}
+        self.stage=stages[path]
+        try:
+            value=self.api.get(path)
+        except HTTPError as exc:
+            self.events.append(self.stage+" http="+str(exc.code if 100<=exc.code<=599 else 0))
+            raise
+        if not isinstance(value,dict):
+            self.events.append(self.stage+" object=no")
+        elif self.stage=="repository":
+            self.events.append("repository identity-match="+flag(value.get("full_name")==self.repo)
+                               +" default-main="+flag(value.get("default_branch")=="main")
+                               +" merge-enabled="+flag(value.get("allow_merge_commit") is True))
+        elif self.stage=="branch":
+            protection=value.get("protection")
+            self.events.append("branch name-main="+flag(value.get("name")=="main")
+                               +" protected="+flag(value.get("protected") is True)
+                               +" classic-disabled="+flag(isinstance(protection,dict) and
+                                                            protection.get("enabled") is False))
+        else:
+            self.events.append("ruleset-detail id-match="+flag(value.get("id")==self.b["ruleset_id"])
+                               +" active="+flag(value.get("enforcement")=="active")
+                               +" conditions-match="+flag(value.get("conditions")=={
+                                   "ref_name":{"include":["refs/heads/main"],"exclude":[]}})
+                               +" bypass-visible="+flag("bypass_actors" in value)
+                               +" visible-bypass-empty="+flag(value.get("bypass_actors")==[])
+                               +" caller-bypass-visible="+flag("current_user_can_bypass" in value)
+                               +" visible-caller-never="+flag(value.get("current_user_can_bypass")=="never")
+                               +" "+shape_rules(value.get("rules"),self.expected,self.b["ruleset_id"],
+                                                  self.repo,False))
+        return value
+    def pages(self,path,key=None):
+        require(path=="/rules/branches/main" and key is None,"unexpected baseline request")
+        self.stage="effective-rules"
+        try:
+            rows=list(self.api.pages(path))
+        except HTTPError as exc:
+            self.events.append(self.stage+" http="+str(exc.code if 100<=exc.code<=599 else 0))
+            raise
+        self.events.append(self.stage+" "+shape_rules(rows,self.expected,self.b["ruleset_id"],
+                                                       self.repo,True))
+        return iter(rows)
+
+def protection_diagnostic(api,cfg,baseline,emit=print):
+    trace=ProtectionTrace(api,cfg)
+    try:
+        return baseline(trace,cfg)
+    except HTTPError as exc:
+        code=exc.code if 100<=exc.code<=599 else 0
+        raise ProbeHold(trace.stage+"-http-"+str(code)) from None
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError,AttributeError):
+        # Pinned baseline checks repository and branch together; stage is the
+        # last observed read, structural flags identify which condition differs.
+        raise ProbeHold(trace.stage+"-validation-hold") from None
+    finally:
+        for line in trace.events:
+            emit("Shadow protection: "+line)
+
 def summary_probe(rows, label, operation):
     try:
         result = operation()
         rows.append((label,"PASS"))
         return result
+    except ProbeHold as exc:
+        code=str(exc)
+        if not re.fullmatch(r"(?:baseline-config|repository|branch|effective-rules|ruleset-detail)-(?:http-[0-9]{1,3}|validation-hold)|job-log-(?:timeout|transport-failed|size-limit)",code):
+            code="diagnostic-hold"
+        rows.append((label,"HOLD: "+code))
+        return None
     except (ValueError,KeyError,TypeError,RuntimeError,OSError,AttributeError,subprocess.SubprocessError):
         # No raw response, exception text, token, PR body, grant prose or logs.
-        rows.append((label,"HOLD"))
+        rows.append((label,"HOLD: observation-failed"))
         return None
+
+def exact_head(row):
+    snap=row.get("snapshot")
+    if not isinstance(snap,dict):
+        return "unverified"
+    if (type(snap.get("pr")) is not int or snap["pr"]!=row["pr"]
+            or snap.get("repository")!="heatwaveqc/Tyr-Development-Standards"
+            or snap.get("target")!="main"
+            or any(not isinstance(snap.get(k),str) or not SHA.fullmatch(snap[k])
+                   for k in ("head","base","candidate","tree"))
+            or any(not isinstance(snap.get(k),str) or not re.fullmatch(r"[0-9a-f]{64}",snap[k])
+                   for k in ("scope","paths","policy"))
+            or ("head" in row and row["head"]!=snap["head"])):
+        return "invalid snapshot"
+    return snap["head"]
 
 def report(rows, result):
     out=["# Tyr Shadow — read-only observation","","No merge, ref, dispatch or issue write capability.",
@@ -55,15 +204,16 @@ def report(rows, result):
         out.extend(["","| PR | Exact head | Decision | Reason |","|---|---|---|---|"])
         for row in decisions[:100]:
             n=row.get("pr")
-            head=row.get("head")
+            head=None
             decision=row.get("state")
             if type(n) is not int or n<=0:
                 continue
+            head=exact_head(row)
             # Reasons come from the local evaluator; limit to plain safe text.
             reason=row.get("reason","")
             if not isinstance(reason,str) or len(reason)>200 or not re.fullmatch(r"[A-Za-z0-9 .,:;()/_-]*",reason):
                 reason="See controller evidence"
-            out.append(f"| #{n} | {head if isinstance(head,str) and SHA.fullmatch(head) else 'unavailable'} | "
+            out.append(f"| #{n} | {head} | "
                        f"{decision if decision in ('shadow-pass','blocked') else 'hold'} | {reason} |")
         if not decisions:
             out.append("| — | — | No exact ready candidate | — |")
@@ -108,11 +258,7 @@ def main():
         clean.trusted(api,cfg,os.environ,event)
         return True
     def read_log(jid):
-        require(clean.ident(jid),"invalid job ID")
-        raw=subprocess.check_output(["gh","api",f"repos/{clean.REPO}/actions/jobs/{jid}/logs"],
-                                    env=dict(os.environ,GH_TOKEN=token),timeout=60)
-        require(len(raw)<=ordinary.MAX_LOG,"job log exceeds bound")
-        return raw
+        return read_native_log(clean.REPO,token,jid,ordinary.MAX_LOG)
     def ledger():
         clean.records(api,cfg)
         grants.issue_identity(api,cfg["authorization"],api.root)
@@ -130,14 +276,17 @@ def main():
                               run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
     result=None
     if summary_probe(rows,"Trusted default-branch caller",trust):
-        summary_probe(rows,"Ordinary live protection vs reviewed baseline",lambda:clean.baseline(api,cfg))
+        summary_probe(rows,"Ordinary live protection vs reviewed baseline",lambda:protection_diagnostic(api,cfg,clean.baseline))
         summary_probe(rows,"Existing issue/grant ledger read",ledger)
         summary_probe(rows,"Historical native job log exact identity (not live CI)",historical_log)
         result=summary_probe(rows,"Read-only controller evaluation",observe)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:
         f.write(report(rows,result))
-    print("Tyr Shadow diagnostics:",", ".join(state for _,state in rows))
-    return 0 if all(state=="PASS" for _,state in rows) and result is not None else 1
+    for label,state in rows:
+        print("Tyr Shadow diagnostic: "+label+" — "+state)
+    print("Controller execution is not positive candidate acceptance.")
+    return 0 if (all(state=="PASS" for _,state in rows) and result is not None
+                 and result.get("state")=="shadow") else 1
 
 if __name__=="__main__":
     sys.exit(main())

@@ -2,7 +2,13 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+import subprocess
+from urllib.error import HTTPError
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
+import integration_native_clean as clean
+import integration_ordinary_receipt as ordinary
 
 ROOT=Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location("shadow_report",ROOT/"scripts/integration_shadow_report.py")
@@ -30,7 +36,7 @@ class ShadowInstallationTests(unittest.TestCase):
     def test_diagnostic_failure_is_sanitized(self):
         rows=[]
         self.assertIsNone(shadow.summary_probe(rows,"Access",Mock(side_effect=ValueError("secret"))))
-        self.assertEqual(rows,[("Access","HOLD")])
+        self.assertEqual(rows,[("Access","HOLD: observation-failed")])
         self.assertNotIn("secret",shadow.report(rows,None))
     def test_summary_does_not_echo_untrusted_fields(self):
         value={"state":"shadow","results":[{"pr":1,"state":"blocked","head":"a"*40,
@@ -45,3 +51,77 @@ class ShadowInstallationTests(unittest.TestCase):
     def test_empty_and_unexpected_states(self):
         self.assertIn("No exact ready candidate",shadow.report([],{"state":"shadow","results":[]}))
         self.assertIn("unexpected",shadow.report([],{"state":"native-secret"}))
+
+    def test_exact_snapshot_display_and_conflicting_identity(self):
+        snap={"repository":clean.REPO,"target":"main","pr":7,
+              "head":"a"*40,"base":"b"*40,"candidate":"c"*40,"tree":"d"*40,
+              "scope":"1"*64,"paths":"2"*64,"policy":"3"*64}
+        def render(row):
+            return shadow.report([],{"state":"shadow","results":[row]})
+        self.assertIn("a"*40,render({"pr":7,"state":"shadow-pass","snapshot":snap}))
+        self.assertIn("invalid snapshot",render({"pr":7,"state":"blocked","snapshot":snap,"head":"f"*40}))
+        self.assertIn("invalid snapshot",render({"pr":8,"state":"blocked","snapshot":snap}))
+        self.assertIn("unverified",render({"pr":7,"state":"blocked","head":"a"*40}))
+        self.assertNotIn("a"*40,render({"pr":7,"state":"blocked","head":"a"*40}))
+
+    def test_ansi_log_transport_preserves_bytes_for_exact_parser(self):
+        snap=shadow.HISTORICAL
+        # Actual checkout/log marker format, with an ANSI-bearing unrelated line.
+        raw=(f"\x1b[32msetup\x1b[0m\nHEAD is now at {snap['candidate'][:7]} Merge "
+             f"{snap['head']} into {snap['base']}\n[command]/usr/bin/git log -1 --format=%H\n"
+             f"{snap['candidate']}\ncandidate={snap['candidate']} base={snap['base']} "
+             f"head={snap['head']} tree={snap['tree']}\n").encode()
+        with patch.object(shadow.subprocess,"check_output",return_value=raw) as call:
+            captured=shadow.read_native_log(clean.REPO,"test-token",123,ordinary.MAX_LOG)
+            self.assertEqual(captured,raw)
+            ordinary.log_proof(captured,snap)
+            args,kwargs=call.call_args
+            self.assertEqual(args[0],["gh","api","--allow-escape-sequences",
+                                      f"repos/{clean.REPO}/actions/jobs/123/logs"])
+            self.assertEqual(kwargs["stderr"],subprocess.DEVNULL)
+            self.assertEqual(kwargs["timeout"],60)
+            with self.assertRaises(ordinary.ReceiptStop):
+                ordinary.log_proof(captured,dict(snap,tree="0"*40))
+
+    def test_log_transport_failure_and_size_are_bounded(self):
+        for error,code in [(subprocess.CalledProcessError(1,["gh"],output=b"secret"),"job-log-transport-failed"),
+                           (subprocess.TimeoutExpired(["gh"],60),"job-log-timeout")]:
+            rows=[]
+            with patch.object(shadow.subprocess,"check_output",side_effect=error):
+                self.assertIsNone(shadow.summary_probe(rows,"Log",lambda:shadow.read_native_log(clean.REPO,"secret",1,100)))
+            self.assertEqual(rows,[("Log","HOLD: "+code)])
+            self.assertNotIn("secret",shadow.report(rows,None))
+        with patch.object(shadow.subprocess,"check_output",return_value=b"x"*101):
+            with self.assertRaisesRegex(shadow.ProbeHold,"job-log-size-limit"):
+                shadow.read_native_log(clean.REPO,"secret",1,100)
+
+    def test_protection_trace_calls_actual_validator_and_holds_on_drift(self):
+        cfg=json.loads((ROOT/".github/native-clean.json").read_text())
+        b=cfg["baseline"]
+        repo={"full_name":clean.REPO,"default_branch":"main","allow_merge_commit":True}
+        branch={"name":"main","protected":True,"protection":{"enabled":False}}
+        rules=[dict(x,ruleset_id=b["ruleset_id"],ruleset_source_type="Repository",
+                    ruleset_source=clean.REPO) for x in b["rules"]]
+        detail={"id":b["ruleset_id"],"enforcement":"active",
+                "conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":[]}},
+                "rules":b["rules"]}
+        api=Mock(root="https://api.github.com/repos/"+clean.REPO)
+        api.get.side_effect=lambda path:{"":repo,"/branches/main":branch,
+                                          "/rulesets/"+str(b["ruleset_id"]):detail}[path]
+        api.pages.side_effect=lambda path:iter(rules)
+        lines=[]
+        self.assertEqual(shadow.protection_diagnostic(api,cfg,clean.baseline,lines.append),
+                         clean.existing.digest(b))
+        self.assertIn("bypass-visible=no",lines[-1])
+        # Unknown source is not echoed, only mismatch flags.
+        rules[0]["ruleset_source"]="secret arbitrary value"
+        with self.assertRaisesRegex(shadow.ProbeHold,"effective-rules-validation-hold"):
+            shadow.protection_diagnostic(api,cfg,clean.baseline,lines.append)
+        self.assertIn("ruleset_source-match=no",lines[-1])
+        self.assertNotIn("secret arbitrary value","\n".join(lines))
+        rules[0]["ruleset_source"]=clean.REPO
+        api.pages.side_effect=HTTPError("private",403,"secret",None,None)
+        with self.assertRaisesRegex(shadow.ProbeHold,"effective-rules-http-403"):
+            shadow.protection_diagnostic(api,cfg,clean.baseline,lines.append)
+        self.assertIn("http=403",lines[-1])
+        self.assertNotIn("secret","\n".join(lines))
