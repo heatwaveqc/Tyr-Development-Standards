@@ -19,7 +19,10 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn(PINS["DISPATCH_PIN"],bridge)
         self.assertIn("console_issue: '17'",release)
         self.assertIn("console_issue: '17'",bridge)
-        self.assertIn("default: rehearse",release)
+        self.assertIn("default: stage",release)
+        self.assertIn("options: [stage, rehearse, verify]",release)
+        self.assertIn("blank = automatic",release)
+        self.assertIn("|| 'rehearse'",release)
         self.assertIn("types: [created]",bridge)
 
     def test_preserve_existing_ci(self):
@@ -37,6 +40,8 @@ class ProvisionTests(unittest.TestCase):
                 render(*args)
         with self.assertRaises(ValueError):
             render("tyr_x","9.2.1","8",pins=dict(PINS,CI_PIN="main"))
+        with self.assertRaises(ValueError):
+            render("tyr_x","9.2.1","8",pins=dict(PINS,RELEASE_PIN="0b5f0c30f6b09bb52c3bb7646b3d55e09d67b182"))
         with self.assertRaises(ValueError):
             render("tyr_x","9.2.1","8",False,"prefab","'bad")
         with self.assertRaises(ValueError):
