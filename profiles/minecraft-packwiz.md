@@ -44,3 +44,13 @@ entries and 22/22 source workflows. This demonstrates the mechanism, not
 acceptance of another consumer's pack. The second member introduced an offline
 CI workflow, and therefore used a separately reviewed connector publication
 route. Preserve the same restricted publisher boundary in other projects.
+
+## Connector-only feature repair
+
+The optional [existing feature PR remote repair](../workflows/github-integration-tooling.md#existing-feature-pr-remote-repair)
+workflow supports a single draft or non-draft feature. A native object-only
+refresh accepts stale digest values but validates both lock schemas, every
+indexed regular blob and the complete repaired chain; it never selects new
+membership. A subsequent reconcile retains strict valid-parent checks. Local
+checkout connectivity is not a prerequisite. Review the exact tree and
+receipt; ordinary source/CI and authorization boundaries remain unchanged.

@@ -17,6 +17,7 @@ is a proven reference, not a default configuration for other repositories.
 | prepare_integration_candidate.py | Native Git singleton reconciliation and 2–5 member batch |
 | publish_integration_candidate.py | Explicitly authorized create-only remote publication |
 | reconcile_packwiz_locks.py + native_packwiz_merge.py | Optional Minecraft lock reconciliation |
+| feature-reconciliation.yml + reconcile_feature_branch.py | Single existing feature PR preview and exact-tree guarded repair |
 
 Copy the needed scripts from a single verified immutable revision, including
 their imports and tests; record provenance and keep consumer wiring separate.
@@ -103,3 +104,42 @@ deployment or auto-merge is implied. The initial queue is advisory, not
 a ruleset evaluator; check full required contexts and protections manually
 until local enforcement is verified. Event-burst behavior, coverage policy,
 receipt freshness and real trigger delivery must be observed in operation.
+
+## Existing feature PR remote repair
+
+Install the thin caller in `templates/integration-feature-reconciliation.example.yml`
+on the consumer default branch. Pin both the reusable workflow and tooling_ref
+to the same reviewed full standards SHA. Configure explicit shared targets,
+Packwiz opt-ins, and locally delegated writer logins. Use separate read-only
+preview and contents-write apply jobs; do not grant write permission to preview.
+This optional route is distinct from create-only integration candidate publication.
+
+On the existing open same-repository feature/fix PR (drafts included), an
+authorized feature writer comments:
+
+    /feature-reconcile preview refresh HEAD_SHA BASE_SHA
+    /feature-reconcile preview reconcile HEAD_SHA BASE_SHA
+
+Refresh repairs the exact existing Packwiz index and pack hashes, even when
+the head has stale digests. Membership and non-hash settings are unchanged.
+Reconcile requires valid lock parents and a unique merge base, merges the
+target into the feature using native Git, and rejects non-lock or semantic
+conflicts. If necessary refresh first, then use its new exact head.
+The preview supplies exact tree, parents, changed paths, Packwiz receipt,
+and bounded binary review diff in an Actions artifact. Review actual scope
+and source diff before applying; the receipt is not CI or integration approval.
+
+    /feature-reconcile apply refresh HEAD_SHA BASE_SHA REVIEWED_TREE_SHA
+    /feature-reconcile apply reconcile HEAD_SHA BASE_SHA REVIEWED_TREE_SHA
+
+Apply rebuilds the exact tree from trusted code; refuses mismatched review,
+moving refs, unknown writer, cross-repo heads, shared destination, or workflow
+changes relative to the feature head. A no-op refresh leaves the ref unchanged.
+Only an ancestry-verified fast-forward of the existing feature ref under an
+exact old-SHA lease is allowed. Verify ref readback and fresh base; a race after
+push is reported, never silently retried or rolled back. No PR status changes,
+shared merge, ref creation/deletion, provider downloads, assembly or builds.
+Normal source validators and exact prospective CI remain separate and mandatory;
+token pushes may not trigger them, so use the local approved quick-CI route.
+Local contracts govern writer authority and require a reviewed preview before
+an apply command. The preview and apply jobs never check out or execute PR code.
