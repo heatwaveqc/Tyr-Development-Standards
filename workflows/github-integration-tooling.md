@@ -143,3 +143,34 @@ Normal source validators and exact prospective CI remain separate and mandatory;
 token pushes may not trigger them, so use the local approved quick-CI route.
 Local contracts govern writer authority and require a reviewed preview before
 an apply command. The preview and apply jobs never check out or execute PR code.
+
+## Explicit exact-candidate quick-check recovery (#44)
+
+Routine verification is not owner build authorization. Consumers may opt in
+to the selector's `--comment` mode through their reviewed default-branch
+candidate workflow. On an existing open non-draft same-repository PR, a
+locally delegated identity (the trusted policy's `publishers` allowlist)
+comments exactly:
+
+    /integration-check HEAD_SHA BASE_SHA
+
+Both arguments are full lowercase SHA-1 identities. The selector checks the
+actual created PR-comment event, repository/default branch, sender and actor
+identity, association and configured allowlist; derives PR number and target
+from the live PR; checks target, mergeability, prospective ordered parents
+and exact requested head/base. It never accepts a target, ref, PR number,
+shell command or alternate workflow from comment text. This path deliberately
+bypasses automatic attempt and ordinary-coverage dedup only. It must feed
+the same read-only exact-candidate quick job with all existing identity,
+scope, freshness, receipt and required-check safeguards. No branch write,
+assembly, boot, release or merge is authorized.
+
+For consumer wiring see `templates/integration-candidate-comment.example.md`.
+The automatic selector retains attempt dedup, reporting bounded matching
+artifact/run IDs for attempted snapshots (not PASS), approved ordinary
+coverage, inventory blockers and moved snapshots. Do not blindly rerun
+failed semantic checks: use the recorded attempt, identify the specific
+failure, and retry an unchanged snapshot only for missing/inaccessible
+evidence or justified infrastructure recovery. An explicit retry can run
+against an existing attempt key; its receipt must still be independently
+verified. Existing dashboard window and receipt validation remain unchanged.
