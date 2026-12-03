@@ -109,6 +109,23 @@ def relock(left,right):
     r,rp=snapshot(right,cache)
     entries=locks.merge_index(a,l,r)
     pack=locks.merge_pack(ap,lp,rp)
+    result, report = render_locks(tree, entries, pack, cache)
+    return result, {**report, "merge_base":ancestor,"lock_conflicts":conflicts,
+                    "added_vs_left":sorted(set(entries)-set(l)),
+                    "removed_vs_left":sorted(set(l)-set(entries))}
+
+
+def refresh(ref):
+    """Repair digests on an explicitly reviewed tree, never change intent."""
+    rows=tree_entries(ref)
+    index=git("cat-file","blob",regular(rows,"index.toml").decode()).stdout
+    pack=git("cat-file","blob",regular(rows,"pack.toml").decode()).stdout
+    entries=locks.read_index(index)
+    locks.read_pack(pack)
+    return render_locks(ref,entries,pack,{})
+
+
+def render_locks(tree,entries,pack,cache):
     rows=tree_entries(tree)
     hashes=blobs(rows,entries,cache)
     # Reuse canonical index formatting without loading every blob twice.
@@ -134,8 +151,5 @@ def relock(left,right):
     if set(changed)-{""}-locks.LOCKS: raise ValueError("relock modified non-lock paths")
     verified,_=snapshot(result,cache)
     if verified!=entries: raise ValueError("final tree verification failed")
-    return result,{"merge_base":ancestor,"lock_conflicts":conflicts,
-                   "index_sha256":locks.digest(index),"indexed_files":len(entries),
-                   "added_vs_left":sorted(set(entries)-set(l)),
-                   "removed_vs_left":sorted(set(l)-set(entries)),
+    return result,{"index_sha256":locks.digest(index),"indexed_files":len(entries),
                    "changed_locks":sorted(set(changed)-{""})}
