@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "mode": "shadow",
+  "repository": "heatwaveqc/Tyr-Development-Standards",
+  "target": "main",
+  "tooling_sha": "0000000000000000000000000000000000000000",
+  "caller": "native-clean.yml",
+  "candidate_workflow_blob": "0000000000000000000000000000000000000000",
+  "allowed_paths": [
+    "docs/pilot-example.md"
+  ],
+  "integrator_ids": [
+    123456
+  ],
+  "authorization": {
+    "mode": "issue-comment",
+    "issue_number": 123,
+    "issue_id": 123456789,
+    "allowed_app_ids": [
+      null,
+      123456
+    ]
+  },
+  "baseline": {
+    "ruleset_id": 123456,
+    "verified_at": "2026-12-03T00:00:00Z",
+    "evidence": "https://github.com/heatwaveqc/Tyr-Development-Standards/issues/123",
+    "no_bypass": true,
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 0,
+          "dismiss_stale_reviews_on_push": false,
+          "require_code_owner_review": false,
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false,
+          "required_reviewers": [],
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": [
+            "merge",
+            "squash",
+            "rebase"
+          ]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": true,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [
+            {
+              "context": "standards-required",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "ledger": {
+    "issue_number": 123,
+    "issue_id": 123456789,
+    "writer_id": 123456,
+    "app_ids": [
+      null,
+      123456
+    ]
+  }
+}
