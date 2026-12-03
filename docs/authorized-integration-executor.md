@@ -6,7 +6,9 @@ Issue #48. No merge API, write credential, branch mutation, release or installed
 
 The required production design must support one owner account as PR author, commit contributor and authorized integrator. Apply the [single-account review contract](../workflows/continuous-integration.md#risk-proportionate-review-and-single-account-operation-owner-decision-2026-12-03). Require a recorded critical review pass and explicit authenticated, bounded, revocable merge grant from the owner or expressly delegated integrator through a reviewed trusted control-plane surface separate from candidate content and source handoff. No second GitHub account or native APPROVED review prerequisite unless independently required by local native protection. Preserve exact binding, expiry, revocation, replay protection, native strict CI, atomic base/head enforcement, isolation and auditability. A shared account cannot authenticate individual agent identities; record actual review mode and workstream, not fictitious independent principals. The coder owns the replacement mechanism/schema and regression coverage in #48; no write pilot until reviewed compatible tooling is installed and all other gates pass.
 
-## Existing shadow implementation (historical, incompatible with single-account pilot until corrected)
+The single-account shadow grant implementation is described in [control grants](integration-control-grants.md). It does not establish hosted acceptance or enable a write pilot. The following describes the original native-review-only implementation for historical context; it is not the current single-account configuration.
+
+## Original shadow implementation (historical)
 
 ### Inputs and authorization
 
