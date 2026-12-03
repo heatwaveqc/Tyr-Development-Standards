@@ -57,7 +57,10 @@ def live(read, repo, n, head, base, targets, default):
     require(p["state"]=="open" and h["repo"]["full_name"]==repo and b["repo"]["full_name"]==repo,"open same-repository PR required")
     require(FEATURE.fullmatch(branch) and branch not in targets and branch!=default and target in targets and target!=branch,"unapproved feature or target")
     require(helper.git("check-ref-format","refs/heads/"+branch,check=False).returncode==0,"invalid feature ref")
-    require(h["sha"]==head and b["sha"]==base,"PR lease moved")
+    # PR base.sha can lag the live target ref for stale/conflicting PRs.
+    # Base repository/name remain checked above; the exact live target ref
+    # below is the authoritative lease. Keep the PR head identity check too.
+    require(h["sha"]==head,"PR lease moved")
     require(read("/git/ref/heads/"+branch)["object"]["sha"]==head and read("/git/ref/heads/"+target)["object"]["sha"]==base,"remote lease moved")
     return branch,target
 

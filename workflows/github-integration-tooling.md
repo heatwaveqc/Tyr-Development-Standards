@@ -120,6 +120,8 @@ authorized feature writer comments:
     /feature-reconcile preview refresh HEAD_SHA BASE_SHA
     /feature-reconcile preview reconcile HEAD_SHA BASE_SHA
 
+Use the current target branch ref SHA, not potentially stale PR base.sha metadata.
+The live feature and target refs remain exact leases before and after apply.
 Refresh repairs the exact existing Packwiz index and pack hashes, even when
 the head has stale digests. Membership and non-hash settings are unchanged.
 Reconcile requires valid lock parents and a unique merge base, merges the
