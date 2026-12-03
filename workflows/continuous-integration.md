@@ -73,69 +73,18 @@ Review the exact diff against approved scope, dependencies and compatibility, te
 
 ## Authorized integration execution (owner decision 2026-12-03)
 
-The designated integration writer may delegate mechanical execution of
-critically reviewed, owner-approved source integration to a repository-local
-executor under explicitly reviewed local opt-in. The executor is the writer's
-controlled execution mechanism, not another decision maker or competing writer.
-The integration writer retains semantic review, scope, dependency order,
-compatibility and escalation responsibility. Do not require the owner or agent
-to relay green CI or repeat a merge click after valid authorization.
+**Revised owner direction: automate the common case, not every possible integration.** Target approximately 80% of routine authorized source integrations without manual merge intervention; measure actual results, never bypass a gate to meet the target. This section supersedes earlier #48 requirements for a custom atomic-base protocol, exhaustive per-merge administrative ruleset visibility, and a separately durable transaction journal/checkpoint or external database. Existing shadow implementation documents describe historical implementation until reconciled; this contract governs the new design.
 
-- Keep durable, authenticated, revocable, expiring authorization separate
-  from source handoff and CI evidence. Bind repository, allowed target,
-  specific PR and exact reviewed feature head, accountable integration
-  identity, scope/acceptance, dependencies and explicitly reviewed
-  compatibility constraints. Authorization may precede CI completion.
-  Use an approved trusted control-plane grant mechanism, authenticated to
-  an owner or expressly delegated integration actor under reviewed local
-  configuration, not candidate-controlled content. A single-account author
-  may also be that authorized actor; distinct account IDs and native APPROVED
-  reviews are optional mechanisms, not universal requirements. Review mode
-  and delegated scope must be recorded, without claiming independently
-  authenticated agents. Readiness labels, handoff/PR body, feature author
-  instructions, a green job, dashboard, candidate publication or arbitrary
-  issue text never authorize merging. Reject grants outside the approved
-  channel, unauthorized actors, out-of-scope grants, ambiguous grants and
-  replay; retain explicit prepare/test versus merge authority. Recheck
-  revocation, expiry and policy before write.
-- Use trusted default-branch controller/configuration, immutable reviewed
-  tooling and least-privilege repository-scoped credentials. Candidate code
-  and its CI run read-only without write credentials, privileged caches or
-  secrets. Enforce actual native branch protections, required reviews and
-  contexts without bypass. Native auto-merge/merge queue is acceptable only
-  when it enforces this contract. The exact current candidate must pass all
-  applicable checks under the reviewed policy; verify head/base, ordered
-  parents, tree, workflow identity, run/attempt and live evidence.
-- Serialize per target and reserve reviewed members. Verify live leases and
-  ensure the protected merge operation enforces the reviewed/tested base
-  and exact head atomically (or equivalent native strict protection).
-  A pre-read plus head-only API or post-merge discovery is not sufficient.
-  No direct protected-ref writes, force pushes, ruleset bypasses or merging
-  with unknown enforcement. If safe enforcement is unavailable, report and
-  retain read-only operation. Reconcile manual writers and uncertain results
-  before retry; verify resulting tree, ancestry and PR disposition.
-- Advance on verified CI completion with independent scheduled reconciliation
-  for missed/suppressed events. Deduplicate exact authorization and snapshot;
-  no blind retries, skipped-check substitution or repeated failing tests.
-  Preserve objective ledger transitions, receipts, outstanding QA and
-  responsible writer. Stop or escalate failed checks, semantic overlap,
-  unknown scope, moved feature head, expired/revoked approval and stale
-  or insufficient evidence. Unrelated authorized work may proceed safely.
-- Begin with guarded single-PR execution. Extend only after verified pilot to
-  durable ordered plans of reviewed exact heads and existing compatible 2–5
-  member batches. A planned earlier merge may advance the base: invalidate
-  old evidence, regenerate/test the new candidate and proceed only if it
-  fits the reviewed compatibility envelope. Unexpected base/paths/overlap
-  require renewed review. Never preapprove arbitrary future feature heads.
-  Later bounded deterministic reconciliation may be separately reviewed and
-  authorized; preserve memberships, pins, semantic source and provenance.
-- No blanket ecosystem enablement: [Standards #48](https://github.com/heatwaveqc/Tyr-Development-Standards/issues/48)
-  tracks phased implementation and Standards pilot; consumer adoption requires
-  reviewed immutable tooling, verified local enforcement and explicit local
-  authority. Existing advisory/publisher mechanisms and stricter local
-  restrictions stay in force until opted in. No new design decisions, full
-  assembly, boot, packaging, release stage/publication, dependency pin changes,
-  or destructive ref actions are implied by integration authorization.
+The designated integration writer retains scope, technical review, dependency order, compatibility and exception ownership. A locally opted-in executor performs routine mechanics. Use the existing queue, grants, ordinary CI receipts, native Git and protected GitHub PR merge. Do not require a human to relay green CI or repeat a merge click after valid authorization.
+
+- **Authority:** Keep explicit authenticated, bounded, expiring, revocable authorization from the owner or expressly delegated integration writer; bind repository/target, PR, exact reviewed feature head, scope, dependency order and review evidence. Single-account operation is supported. A green job, readiness label, handoff or arbitrary PR prose is not authority. Reuse the existing trusted grant mechanism; recheck grant immediately before merge submission. Cancellation prevents future submission, not an already accepted/in-flight native operation; reconcile actual outcome. No blanket approval of arbitrary future source.
+- **Eligibility:** Only independently reviewed, owner-approved, non-draft same-repository PRs with satisfied dependencies and known compatible scope. Compare complete changed paths against intervening target changes and other relevant queued PRs; include both sides of renames, deletes, file/directory conflicts, modes and generated files. File-level overlap or ambiguous path evidence, actual Git conflict, semantic/API concern, unresolved dependency, changed scope or sensitive workflow/protection change goes to the integration manager. Disjoint paths are a useful filter, not proof of semantic compatibility. No automated conflict resolution, even if Git can combine edits in the same file.
+- **Current candidate:** Integrate one PR at a time per target. Reuse sufficient exact ordinary PR CI; if target advanced, refresh/reconcile clean disjoint changes on an isolated feature/candidate ref using native Git and verify exact intended delta and ancestry, then run fresh required checks. A reviewed grant may explicitly permit purely mechanical disjoint target advancement within its scope; verify the derived head preserves the reviewed feature delta and original ancestry and record it, otherwise request renewed review. Never force rewrite, silently change semantic content, or reuse stale candidate evidence. A failing required CI or actual integration conflict stops automatic integration of that PR; route to the accountable writer/integrator for diagnosis and reviewed correction. No automated repair or retry of failed tests. Independent eligible PRs may proceed.
+- **Native enforcement:** Use the normal protected PR merge API with expected head SHA, strict up-to-date required checks, verified current prospective candidate, immediate live head/base/eligibility/grant recheck, and post-merge tree/ancestry/PR disposition readback. The owner accepts GitHub's native enforcement and its residual check-to-merge race rather than requiring a separately proven atomic expected-base compare-and-swap. Do not claim exact-base atomicity. If base or head is observed to move, refresh or stop; native rejection is not permission to bypass. No direct protected-ref writes, force pushes or bypass actors. If post-merge evidence disagrees, halt the target and escalate; never silently revert or repeat.
+- **Configuration:** Establish a reviewed repository-local baseline of actual GitHub protection/settings before enabling the executor. GitHub is the enforcement authority; document required target/check identities, strict freshness, review requirements and bypass/force/deletion restrictions with owner-authorized live readback. Every authorized settings change reconciles the same documentation and executor config before resuming automation. Verify on installation, settings changes, detected drift or incident, using available ordinary runner observations; lack of privileged bypass-actor visibility on every routine run alone is not a blocker once the baseline is verified. Known drift, missing mandatory native checks or unverified baseline stops affected execution. Never add administrative credentials to candidate CI.
+- **Simple persistence:** Serialize per target using repository-native workflow concurrency and one designated writer. Use existing GitHub PR, grant, run/check and issue/ledger records for durable state and recovery. Record a bounded attempt/checkpoint before submission and actual merge outcome afterward; on interruption or uncertain write, read actual PR/ref/ancestry and existing receipt before proceeding; unresolved ambiguity goes to integrator, no blind replay. No external database, hosted transactional store, special Git journal branch, independent high-water anchor or custom distributed transaction infrastructure required for this pilot. Keep existing historical tooling; reuse only what demonstrably helps. Use trusted default-branch controller/config, pinned tooling, isolated least-privilege repository write job, read-only candidate execution and no candidate secrets.
+- **Pilot:** [Standards #48](https://github.com/heatwaveqc/Tyr-Development-Standards/issues/48) first proves a read-only shadow then separately reviewed local opt-in for clean singleton protected merges. Verify ordinary CI receipt, grants, disjoint path detection, strict native rejection, stale evidence, interruption and actual successful merge. Native protected merge behavior is sufficient; no separate atomic protocol or external service prerequisite. Process multiple eligible PRs serially after singleton proof. Manual batch/complex reconciliation remains available under the existing contract; do not build generalized automated batching or conflict solving for this target. Measure automated clean merges divided by all reviewed/authorized integrations, intervention reasons and failures; target ~80%, not a claim of measured coverage.
+- No blanket ecosystem enablement. Consumer adoption requires reviewed immutable tooling, verified local baseline and explicit local authority. Existing advisory/publisher mechanisms and stricter local restrictions stay until adopted. No new design, full assembly, boot, package, release, dependency pin change or destructive ref action is implied.
 
 ## Evidence-first integration operation
 
