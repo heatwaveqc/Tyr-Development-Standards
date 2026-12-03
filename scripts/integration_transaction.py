@@ -145,6 +145,8 @@ def fold(events, repository, target):
             require(active is None and tx not in records and auth["review_id"] not in used_reviews
                     and snapshot_key not in used_snapshots, "reservation conflict or replay")
             require(now < stamp(auth["expires"]), "expired reservation")
+            if "control" in auth:
+                require(stamp(auth["control"]["created_at"]) <= now, "control grant not yet issued")
             records[tx] = {"state": "reserved", "reservation": value, "last": event}
             used_reviews.add(auth["review_id"])
             used_snapshots.add(snapshot_key)

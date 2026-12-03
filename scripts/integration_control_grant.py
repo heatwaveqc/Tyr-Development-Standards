@@ -111,6 +111,7 @@ def comment_grant(comment, expected, cfg, integrators, now, root):
     require(comment.get("issue_url") == root + "/issues/" + str(cfg["issue_number"])
             and comment.get("url") == root + "/issues/comments/" + str(cid),
             "control command source mismatch")
+    require("performed_via_github_app" in comment, "comment transport evidence missing")
     app = comment.get("performed_via_github_app")
     require(app is None or (isinstance(app, dict) and ident(app.get("id"))),
             "unknown comment transport")

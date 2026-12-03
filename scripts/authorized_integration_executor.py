@@ -247,13 +247,33 @@ def protection(api, row, cfg):
     rules = list(api.pages("/rules/branches/" + target))
     checks = legacy.get("required_status_checks") or {}
     review = legacy.get("required_pull_request_reviews") or {}
-    require(checks.get("strict") is True and review.get("required_approving_review_count", 0) > 0
+    require(checks.get("strict") is True
             and (legacy.get("enforce_admins") or {}).get("enabled") is True,
-            "strict required checks/reviews/admin enforcement not observed")
+            "strict required checks/admin enforcement not observed")
+    mode = cfg.get("authorization", {"mode": "native-review"})["mode"]
+    if mode == "native-review":
+        require(review.get("required_approving_review_count", 0) > 0,
+                "native review enforcement not observed")
+    else:
+        # A local zero-review native policy is legitimate. Where native
+        # approvals are required, issue-comment mode cannot establish their
+        # satisfaction; use the existing native-review mode for now.
+        require(type(review.get("required_approving_review_count", 0)) is int
+                and review.get("required_approving_review_count", 0) == 0
+                and review.get("require_code_owner_reviews", False) is False
+                and review.get("require_last_push_approval", False) is False,
+                "local native review requirement needs native-review mode")
     required = {(x["context"], x.get("app_id")) for x in checks.get("checks", [])}
     require({x[0] for x in required} == set(checks.get("contexts", [])),
             "legacy required context identity unknown")
     for rule in rules:
+        if rule.get("type") == "pull_request" and mode == "issue-comment":
+            p = rule["parameters"]
+            require(type(p.get("required_approving_review_count")) is int
+                    and p["required_approving_review_count"] == 0
+                    and p.get("require_code_owner_review", False) is False
+                    and p.get("require_last_push_approval", False) is False,
+                    "local ruleset native review requirement needs native-review mode")
         if rule.get("type") == "required_status_checks":
             p = rule["parameters"]
             require(p.get("strict_required_status_checks_policy") is True,

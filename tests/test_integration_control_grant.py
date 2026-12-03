@@ -234,6 +234,46 @@ class ControlGrantTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tx.reservation(invalid, self.binding, self.receipt, "#48", [])
 
+    def test_missing_transport_evidence_rejected(self):
+        del self.comment["performed_via_github_app"]
+        with self.assertRaises(executor.Stop):
+            self.auth()
+
+    def test_zero_native_review_policy_is_not_an_authorization_blocker(self):
+        legacy = {"required_status_checks": {"strict": True, "contexts": ["unit"],
+                     "checks": [{"context": "unit", "app_id": 123}]},
+                  "required_pull_request_reviews": {"required_approving_review_count": 0},
+                  "enforce_admins": {"enabled": True}}
+        rules = [{"type": "pull_request", "parameters": {"required_approving_review_count": 0}}]
+        checks = [{"id": 1, "name": "unit", "app": {"id": 123},
+                   "status": "completed", "conclusion": "success"}]
+        api = Mock()
+        api.get.side_effect = lambda path: {"protected": True} if path == "/branches/main" else legacy
+        api.pages.side_effect = lambda path, *args: rules if path == "/rules/branches/main" else checks
+        def observe():
+            self.cfg["protection_digest"] = executor.digest({"legacy": legacy, "rules": rules})
+            return executor.protection(api, self.row, self.cfg)
+        self.assertEqual(observe()["contexts"], [["unit", 123]])
+        checks[0]["conclusion"] = "failure"
+        with self.assertRaises(executor.Stop):
+            observe()
+        checks[0]["conclusion"] = "success"
+        legacy["required_status_checks"]["strict"] = False
+        with self.assertRaises(executor.Stop):
+            observe()
+        legacy["required_status_checks"]["strict"] = True
+        legacy["required_pull_request_reviews"]["required_approving_review_count"] = 1
+        with self.assertRaises(executor.Stop):
+            observe()
+        legacy["required_pull_request_reviews"]["required_approving_review_count"] = 0
+        rules[0]["parameters"]["required_approving_review_count"] = 1
+        with self.assertRaises(executor.Stop):
+            observe()
+        rules[0]["parameters"]["required_approving_review_count"] = 0
+        self.cfg["authorization"] = {"mode": "native-review"}
+        with self.assertRaises(executor.Stop):
+            observe()
+
     def test_config_explicit_mode_and_legacy_native(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "executor.json"
