@@ -55,4 +55,58 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(c.pick(data),proposal)
             row["candidate"]["base"]="e"*40
             self.assertIsNone(c.pick(data))
+    def comment_fixture(self):
+        event={"action":"created","repository":{"full_name":self.repo,"default_branch":"main"},
+               "issue":{"number":12,"pull_request":{ "url":"https://example.invalid/pull/12"}},
+               "comment":{"user":{"login":"owner"},"author_association":"OWNER",
+                          "body":f"/integration-check {self.head} {self.base}"},
+               "sender":{"login":"owner"}}
+        env={"GITHUB_EVENT_NAME":"issue_comment","GITHUB_REPOSITORY":self.repo,
+             "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"owner"}
+        policy={"repository":self.repo,"default_branch":"main","publishers":["owner"]}
+        return event,env,policy
+    def test_comment_exact_retry(self):
+        event,env,policy=self.comment_fixture()
+        with patch.dict(os.environ,env),patch.object(c,"POLICY",policy),patch.object(c,"api",side_effect=self.mock_api),patch.object(c,"attempted",side_effect=AssertionError("dedup consulted")),patch.object(c,"ordinary_covers",side_effect=AssertionError("coverage consulted")):
+            self.assertEqual(c.comment_snapshot(event,env)["tree"],self.tree)
+    def test_comment_authentication(self):
+        from copy import deepcopy
+        event,env,policy=self.comment_fixture()
+        variants=[]
+        for path,value in [(("comment","author_association"),"NONE"),(("comment","user","login"),"stranger"),(("sender","login"),"stranger"),(("repository","full_name"),"fork/repo"),(("repository","default_branch"),"other"),(("issue","pull_request"),None),(("action",),"edited"),(("issue","number"),True)]:
+            changed=deepcopy(event);cursor=changed
+            for k in path[:-1]: cursor=cursor[k]
+            cursor[path[-1]]=value;variants.append((changed,env))
+        variants.extend((event,{**env,k:v}) for k,v in [("GITHUB_REF","refs/heads/other"),("GITHUB_ACTOR","stranger"),("GITHUB_EVENT_NAME","pull_request"),("GITHUB_REPOSITORY","other/repo")])
+        with patch.object(c,"POLICY",policy),patch.object(c,"api",side_effect=AssertionError("unauthorized API call")):
+            for e,v in variants:
+                with self.subTest(e=e,v=v),self.assertRaises(ValueError): c.comment_snapshot(e,v)
+    def test_comment_exact_leases_and_grammar(self):
+        event,env,policy=self.comment_fixture()
+        with patch.dict(os.environ,env),patch.object(c,"POLICY",policy),patch.object(c,"api",side_effect=self.mock_api):
+            for body in [f"/integration-check {'e'*40} {self.base}",f"/integration-check {self.head} {'e'*40}","/integration-check 12",f"/integration-check {self.head} {self.base}\nextra",f"/integration-check {self.head} {self.base};"]:
+                event["comment"]["body"]=body
+                with self.subTest(body=body),self.assertRaises(ValueError): c.comment_snapshot(event,env)
+    def test_comment_pr_eligibility(self):
+        from copy import deepcopy
+        event,env,policy=self.comment_fixture()
+        original=deepcopy(self.pr)
+        with patch.dict(os.environ,env),patch.object(c,"POLICY",policy),patch.object(c,"api",side_effect=self.mock_api):
+            for changes in [{"draft":True},{"state":"closed"},{"mergeable":False},{"base":{"ref":"other"}},{"head":{"sha":self.head,"repo":{"full_name":"fork/repo"}}}]:
+                self.pr={**original,**changes}
+                with self.subTest(changes=changes),self.assertRaises(ValueError): c.comment_snapshot(event,env)
+    def test_attempt_diagnostics(self):
+        import io
+        from contextlib import redirect_stdout
+        stream=io.StringIO()
+        artifacts={"artifacts":[{"name":"wanted","id":7,"expired":False,"workflow_run":{"id":21}},{"name":"wanted","id":8,"expired":True,"workflow_run":{"id":22}}]}
+        with patch.object(c,"api",return_value=artifacts),redirect_stdout(stream):
+            self.assertTrue(c.attempted("wanted"))
+            self.assertFalse(c.attempted("other"))
+        self.assertIn('"artifact_id": 7',stream.getvalue())
+        self.assertIn('"run_id": 21',stream.getvalue())
+        self.assertNotIn('"artifact_id": 8',stream.getvalue())
+        self.assertIn("not proof of PASS",stream.getvalue())
+
 if __name__=="__main__":unittest.main()
+

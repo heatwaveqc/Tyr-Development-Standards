@@ -51,7 +51,13 @@ def snapshot(target,number):
 def attempted(key):
     # Only a deduplication hint, never proof of success or a merge gate.
     result=api("/actions/artifacts?name="+quote(key,safe="")+"&per_page=100")
-    return any(a.get("name")==key and not a.get("expired") for a in result["artifacts"])
+    matches=[a for a in result["artifacts"] if a.get("name")==key and not a.get("expired")]
+    if matches:
+        # Trace existing attempts without claiming that any receipt passed.
+        evidence=[{"artifact_id":a.get("id"),"run_id":(a.get("workflow_run") or {}).get("id")}
+                  for a in matches[:10]]
+        print("Skip attempted snapshot "+key+": "+json.dumps(evidence)+" (not proof of PASS)")
+    return bool(matches)
 
 def ordinary_covers(s):
     # Existing ordinary PR CI may already cover the supplemental quick checks.
@@ -82,20 +88,63 @@ def pick(data):
         target=row.get("target")
         if target not in TARGETS or row.get("draft") or not row.get("handoff") or not row.get("candidate"):
             continue
-        if set(row.get("reasons",[]))-ADVISORY: continue
+        if set(row.get("reasons",[]))-ADVISORY:
+            if type(row.get("pr")) is int: print(f"Skip #{row['pr']}: inventory blockers")
+            continue
         n=row["pr"]
         if type(n) is not int or n<=0: continue
         try: s=snapshot(target,n)
         except ValueError as e:
             print(f"Skip #{n}: {e}"); continue
         if s["base"]!=row["candidate"]["base"] or s["head"]!=row["head"] or s["candidate"]!=row["candidate"]["sha"]:
+            print(f"Skip #{n}: inventory snapshot changed")
             continue
-        if not attempted(s["key"]) and not ordinary_covers(s): return s
+        if attempted(s["key"]): continue
+        if ordinary_covers(s):
+            print(f"Skip #{n}: approved ordinary coverage")
+            continue
+        return s
     return None
+
+def comment_snapshot(event, env):
+    """Explicit read-only retry; bypass only automatic attempt/coverage dedup."""
+    repo=POLICY["repository"]
+    default=POLICY["default_branch"]
+    comment=event.get("comment") or {}
+    user=(comment.get("user") or {}).get("login")
+    issue=event.get("issue") or {}
+    if (env.get("GITHUB_EVENT_NAME")!="issue_comment"
+        or env.get("GITHUB_REPOSITORY")!=repo
+        or env.get("GITHUB_REF")!="refs/heads/"+default
+        or (event.get("repository") or {}).get("full_name")!=repo
+        or (event.get("repository") or {}).get("default_branch")!=default
+        or event.get("action")!="created"
+        or not issue.get("pull_request")
+        or user not in POLICY["publishers"]
+        or (event.get("sender") or {}).get("login")!=user
+        or env.get("GITHUB_ACTOR")!=user
+        or comment.get("author_association") not in ("OWNER","MEMBER","COLLABORATOR")):
+        raise ValueError("unauthorized candidate comment")
+    body=comment.get("body")
+    m=re.fullmatch(r"/integration-check ([0-9a-f]{40}) ([0-9a-f]{40})",body) if isinstance(body,str) else None
+    if not m: raise ValueError("expected /integration-check HEAD_SHA BASE_SHA")
+    n=issue.get("number")
+    if type(n) is not int or not 0<n<=2**31-1: raise ValueError("invalid PR number")
+    pr=api("/pulls/"+str(n))
+    target=pr["base"]["ref"]
+    if target not in TARGETS: raise ValueError("unsupported target")
+    # A second read in snapshot verifies the real merge and ordered parents.
+    s=snapshot(target,n)
+    if s["head"]!=m[1] or s["base"]!=m[2]:
+        raise ValueError("requested exact head/base lease moved")
+    print(f"Explicit quick-check request for #{n}; automatic dedup bypassed")
+    return s
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--inventory",type=Path)
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--inventory",type=Path)
+    mode.add_argument("--comment",action="store_true")
     p.add_argument("--policy",required=True,type=Path)
     p.add_argument("--target")
     p.add_argument("--pr",type=int,default=0)
@@ -105,7 +154,11 @@ def main():
     if POLICY["repository"]!=os.environ.get("GITHUB_REPOSITORY"): raise ValueError("repository mismatch")
     TARGETS=POLICY["candidate_targets"]
     if args.pr<0 or args.pr>2**31-1: raise ValueError("invalid PR number")
-    s=pick(json.loads(args.inventory.read_text())) if args.inventory else snapshot(args.target,args.pr)
+    if args.comment:
+        if args.target is not None or args.pr: raise ValueError("comment mode derives PR and target from event")
+        s=comment_snapshot(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()),os.environ)
+    else:
+        s=pick(json.loads(args.inventory.read_text())) if args.inventory else snapshot(args.target,args.pr)
     with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as f:
         f.write("found="+("true" if s else "false")+"\n")
         if s:
