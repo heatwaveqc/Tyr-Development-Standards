@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "mode": "shadow",
+  "repository": "example-owner/example-repo",
+  "target": "main",
+  "integrator_ids": [
+    123456
+  ],
+  "tooling_sha": "0000000000000000000000000000000000000000",
+  "candidate_workflow_blob": "0000000000000000000000000000000000000000",
+  "protection_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "allowed_paths": [
+    "docs/pilot-example.md"
+  ]
+}

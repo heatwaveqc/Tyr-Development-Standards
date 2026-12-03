@@ -137,7 +137,7 @@ def current_receipt(data,bases):
             and pr["base"]["ref"]==target and pr["head"]["sha"]==h
             and pr.get("merge_commit_sha")==c and pr.get("mergeable") is True)
 
-def receipt(run,bases):
+def validated_receipt(run,bases):
     matches=[a for a in artifacts(run) if isinstance(a.get("name"),str) and re.fullmatch(r"candidate-[A-Za-z0-9._-]+-[0-9a-f]{40}-[0-9a-f]{40}",a["name"]) and not a.get("expired")]
     if len(matches)!=1: raise ValueError("missing/ambiguous candidate receipt")
     data=artifact_json(matches[0],"candidate.json")
@@ -162,10 +162,16 @@ def receipt(run,bases):
     step_pass=(len(quick)==1 and quick[0].get("conclusion")=="success" and required_steps<={s["name"] for s in quick[0].get("steps",[]) if s.get("conclusion")=="success"})
     needed=policy["fields"]
     green=(step_pass and run.get("conclusion")=="success" and data.get("result")=="success" and all(data.get(k)=="success" for k in needed))
+    return {"data":data,"artifact_id":integer(matches[0]["id"]),"green":green,"fresh":fresh}
+
+def receipt(run,bases):
+    evidence=validated_receipt(run,bases)
+    data=evidence["data"]; needed=RECEIPT_POLICY[data["target"]]["fields"]
+    target=data["target"]; green=evidence["green"]; fresh=evidence["fresh"]
     status=("PASS" if green else "NOT PASS")+(" / current" if fresh else " / STALE")
     steps=", ".join(k+"="+state(data.get(k)) for k in needed)
     label="baseline" if data["pr"]=="0" else "#"+data["pr"]
-    return [f"- {label} · {target} · **{status}** · artifact {integer(matches[0]['id'])}",
+    return [f"- {label} · {target} · **{status}** · artifact {evidence['artifact_id']}",
             f"  - base {data['base']}, head {data['head']}",
             f"  - candidate {data['candidate']}, tree {data['tree']}",
             f"  - {steps}"]

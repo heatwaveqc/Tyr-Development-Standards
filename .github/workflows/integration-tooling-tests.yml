@@ -33,10 +33,10 @@ jobs:
           python-version: '3.12'
       - name: Integration regression suites
         run: |
-          for name in integration_queue integration_policy prepare_integration_candidate packwiz_lock_reconciliation native_packwiz_merge integration_status ordinary_pr_evidence integration_candidate_selection publish_integration_candidate reconcile_feature_branch; do
+          for name in integration_queue integration_policy prepare_integration_candidate packwiz_lock_reconciliation native_packwiz_merge integration_status ordinary_pr_evidence integration_candidate_selection publish_integration_candidate reconcile_feature_branch authorized_integration_executor; do
             python3 -B -m unittest discover -s tests -p "test_${name}.py" -v || exit 1
           done
-          python3 -B -m py_compile scripts/integration_policy.py scripts/prepare_integration_candidate.py scripts/native_packwiz_merge.py scripts/publish_integration_candidate.py scripts/report_integration_status.py scripts/ordinary_pr_evidence.py scripts/select_integration_candidate.py scripts/reconcile_feature_branch.py
+          python3 -B -m py_compile scripts/integration_policy.py scripts/prepare_integration_candidate.py scripts/native_packwiz_merge.py scripts/publish_integration_candidate.py scripts/report_integration_status.py scripts/ordinary_pr_evidence.py scripts/select_integration_candidate.py scripts/reconcile_feature_branch.py scripts/authorized_integration_executor.py
       - name: Verify embedded reusable source matches canonical script
         run: |
           python3 - <<'PY'
