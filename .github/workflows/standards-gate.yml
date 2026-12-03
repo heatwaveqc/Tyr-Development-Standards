@@ -1,0 +1,99 @@
+name: Standards required validation
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# No paths filter: documentation-only PRs must also emit this check.
+# Untrusted candidate code receives neither write credentials nor secrets.
+permissions:
+  contents: read
+
+jobs:
+  standards-required:
+    name: standards-required
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout exact GitHub candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact checkout and identify Library changes
+        id: candidate
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$EVENT" == pull_request ]]; then
+            [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]]
+            test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA $BASE $HEAD"
+          elif [[ "$EVENT" == push ]]; then
+            git merge-base --is-ancestor "$BASE" "$GITHUB_SHA"
+          else
+            exit 1
+          fi
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          printf 'candidate=%s base=%s head=%s tree=%s\n' "$GITHUB_SHA" "$BASE" "$HEAD" "$tree"
+          # Unknown Git errors fail, rather than masquerading as no changes.
+          code=0
+          git diff --quiet "$BASE" "$GITHUB_SHA" -- libraries/tyr-library .github/workflows/tyr-library.yml || code=$?
+          case "$code" in
+            0) echo 'library=false' >> "$GITHUB_OUTPUT" ;;
+            1) echo 'library=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Set up Java
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Integration and lifecycle regression suites
+        run: python -B -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Shared tooling, provisioning, release and catalog regression suites
+        run: python -B -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Verify embedded reusable source matches canonical script
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path(".github/workflows/integration-inventory.yml").read_text()
+          embedded = p.split("<<'TYR_PYTHON'\n", 1)[1].split("\n          TYR_PYTHON", 1)[0]
+          actual = "\n".join(line[10:] for line in embedded.splitlines()) + "\n"
+          assert actual == Path("scripts/integration_queue.py").read_text()
+          PY
+      - name: Compile Python tooling
+        run: python -m compileall -q scripts tests
+      - name: Set up Gradle for changed legacy Library paths
+        if: steps.candidate.outputs.library == 'true'
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Compile and test changed legacy Library
+        if: steps.candidate.outputs.library == 'true'
+        working-directory: libraries/tyr-library
+        run: gradle --no-daemon test jar
+      - name: Confirm applicable validation completed
+        env:
+          LIBRARY_CHANGED: ${{ steps.candidate.outputs.library }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$LIBRARY_CHANGED" in
+            true) echo 'Legacy Library validation included.' ;;
+            false) echo 'No legacy Library paths changed; Python and embedded source validation included.' ;;
+            *) exit 1 ;;
+          esac
