@@ -55,6 +55,16 @@ AUTH={"review_id":123,"integrator_id":42,"binding":SNAP,"expires":"2026-12-03T20
           "review":{"mode":"fresh-context","scope":"docs","checks":["required CI pending"],"exceptions":[]}}}
 PASS={"pr":9,"state":"shadow-pass","snapshot":SNAP,"receipt":RECEIPT,"authorization":AUTH,"baseline":"5"*64}
 
+def merge_setting_receipt(value=True):
+    return {"kind":"nonsecret","value":value,"verified_at":"2026-12-03T19:38:30Z",
+            "verified_by":"heatwaveqc","workstream":"Standards integration",
+            "authorization":"https://github.com/"+m.REPO+"/issues/51",
+            "evidence":"https://github.com/"+m.REPO+"/issues/48#issuecomment-7390008108"}
+
+def settings_markdown(receipt=None):
+    return m.settings_mirror.render({"schema":1,"repository":m.REPO,"settings":{
+        "repository.allow_merge_commit":receipt if receipt is not None else merge_setting_receipt()}},m.REPO)
+
 class BaselineTests(unittest.TestCase):
     def setUp(self):
         self.api=API()
@@ -76,13 +86,13 @@ class BaselineTests(unittest.TestCase):
         del repo["allow_merge_commit"]
         with self.assertRaises(ValueError):
             m.baseline(self.api,self.cfg)
-        self.cfg["baseline"]["allow_merge_commit"]=True
+        self.cfg=m.config_from_mirror(self.cfg,POLICY,settings_markdown())
         self.assertEqual(m.baseline(self.api,self.cfg),m.existing.digest(self.cfg["baseline"]))
         repo["allow_merge_commit"]=True
         self.assertEqual(m.baseline(self.api,self.cfg),m.existing.digest(self.cfg["baseline"]))
 
     def test_visible_merge_setting_contradiction_never_falls_back(self):
-        self.cfg["baseline"]["allow_merge_commit"]=True
+        self.cfg=m.config_from_mirror(self.cfg,POLICY,settings_markdown())
         for invalid in (False,None,1,"true",[],{}):
             with self.subTest(value=invalid):
                 self.api.responses[""]["allow_merge_commit"]=invalid
@@ -92,19 +102,19 @@ class BaselineTests(unittest.TestCase):
     def test_invalid_merge_setting_attestation_holds_even_with_visible_true(self):
         for invalid in (False,None,1,"true",[],{}):
             with self.subTest(value=invalid):
-                self.cfg["baseline"]["allow_merge_commit"]=invalid
+                self.cfg["baseline"]["merge_setting_receipt"]=merge_setting_receipt(invalid)
                 with self.assertRaises(ValueError):
                     m.validate_config(self.cfg,POLICY)
                 with self.assertRaises(ValueError):
                     m.baseline(self.api,self.cfg)
-        self.cfg["baseline"]["allow_merge_commit"]=True
-        self.cfg["baseline"]["evidence"]=""
+        self.cfg["baseline"]["merge_setting_receipt"]=merge_setting_receipt()
+        self.cfg["baseline"]["merge_setting_receipt"]["evidence"]=""
         with self.assertRaises(ValueError):
             m.baseline(self.api,self.cfg)
 
     def test_attested_omission_does_not_waive_mandatory_rules(self):
         del self.api.responses[""]["allow_merge_commit"]
-        self.cfg["baseline"]["allow_merge_commit"]=True
+        self.cfg=m.config_from_mirror(self.cfg,POLICY,settings_markdown())
         effective=self.api.responses["/rules/branches/main"]
         for rule in effective:
             if rule["type"]=="pull_request":
@@ -117,6 +127,28 @@ class BaselineTests(unittest.TestCase):
         self.api.responses["/rules/branches/main"]=HTTPError(self.api.root,403,"hidden",None,None)
         with self.assertRaises(HTTPError):
             m.baseline(self.api,self.cfg)
+
+    def test_config_projection_uses_canonical_receipt_and_binds_provenance(self):
+        raw=self.cfg
+        projected=m.config_from_mirror(raw,POLICY,settings_markdown())
+        self.assertNotIn("merge_setting_receipt",raw["baseline"])
+        self.assertEqual(projected["baseline"]["merge_setting_receipt"],merge_setting_receipt())
+        revised=merge_setting_receipt()
+        revised["verified_at"]="2026-12-03T19:39:30Z"
+        other=m.config_from_mirror(raw,POLICY,settings_markdown(revised))
+        self.assertNotEqual(m.existing.digest(projected),m.existing.digest(other))
+        with self.assertRaises(ValueError):
+            m.config_from_mirror(projected,POLICY,settings_markdown())
+        with self.assertRaises(ValueError):
+            m.config_from_mirror(raw,POLICY,settings_markdown(merge_setting_receipt(False)))
+        with self.assertRaises(ValueError):
+            m.config_from_mirror(raw,POLICY,"# missing")
+        with self.assertRaises(ValueError):
+            m.config_from_mirror(raw,POLICY,m.settings_mirror.render(
+                {"schema":1,"repository":m.REPO,"settings":{}},m.REPO))
+        raw["baseline"]["allow_merge_commit"]=True
+        with self.assertRaises(ValueError):
+            m.config_from_mirror(raw,POLICY,settings_markdown())
 
     def test_visible_bypass_or_drift_holds(self):
         detail=self.api.responses["/rulesets/7"]

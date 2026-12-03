@@ -120,7 +120,7 @@ class ProtectionTrace:
             self.events.append("repository identity-match="+flag(value.get("full_name")==self.repo)
                                +" default-main="+flag(value.get("default_branch")=="main")
                                +" allow_merge_commit="+merge_setting(value)
-                               +" baseline-merge-attested="+flag(self.b.get("allow_merge_commit") is True))
+                               +" baseline-merge-attested="+flag(self.b.get("merge_setting_receipt",{}).get("value") is True))
         elif self.stage=="branch":
             protection=value.get("protection")
             self.events.append("branch name-main="+flag(value.get("name")=="main")
