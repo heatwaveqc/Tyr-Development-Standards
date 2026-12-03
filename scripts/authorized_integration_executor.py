@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Phase 1 singleton shadow executor. No GitHub write API or merge capability.
 
-Use native independent PR reviews as authenticated, revocable authorization.
+Use configured authenticated control-plane grants or optional native reviews.
 Reuse inventory and structured candidate receipts. Unknown enforcement stops.
 """
 import argparse
@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 import integration_queue as queue
 import integration_policy
+import integration_control_grant as control_grant
 import report_integration_status as status
 
 MARKER = "tyr-integration-merge:v1 "
@@ -57,10 +58,15 @@ def unique_ids(values):
 
 def config(path, policy):
     c = json.loads(Path(path).read_text(encoding="utf-8"))
-    require(isinstance(c, dict) and set(c) == {
+    required = {
         "schema", "mode", "repository", "target", "integrator_ids",
         "tooling_sha", "candidate_workflow_blob", "protection_digest",
-        "allowed_paths"}, "invalid executor configuration")
+        "allowed_paths"}
+    require(isinstance(c, dict) and (set(c) == required or set(c) == required | {"authorization"}),
+            "invalid executor configuration")
+    # Missing authorization is legacy native-review mode only; never fall
+    # back from an explicit issue-comment mode to a different authority.
+    control_grant.validate_config(c.get("authorization", {"mode": "native-review"}))
     require(type(c["schema"]) is int and c["schema"] == 1 and c["mode"] == "shadow",
             "only shadow mode implemented")
     require(c["repository"] == policy["repository"] and
@@ -270,6 +276,13 @@ def protection(api, row, cfg):
     return {"digest": observed, "contexts": sorted([list(k) for k in required])}
 
 def authorization(api, pr, expected, cfg, now):
+    mode = cfg.get("authorization", {"mode": "native-review"})
+    control_grant.validate_config(mode)
+    if mode["mode"] == "issue-comment":
+        try:
+            return control_grant.authorization(api, expected, mode, cfg["integrator_ids"], now)
+        except ValueError as exc:
+            raise Stop("missing or invalid authenticated control authorization") from exc
     reviews = list(api.pages(f"/pulls/{pr['number']}/reviews"))
     return review_authorization(pr, reviews, contributor_ids(api, pr), expected,
                                 cfg["integrator_ids"], now)
