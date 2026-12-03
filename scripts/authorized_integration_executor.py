@@ -72,7 +72,7 @@ def config(path, policy):
     require(c["repository"] == policy["repository"] and
             c["target"] in policy["candidate_targets"] and
             c["target"] == policy["default_branch"], "unsupported pilot repository/target")
-    require(unique_ids(c["integrator_ids"]), "invalid independent reviewer allowlist")
+    require(unique_ids(c["integrator_ids"]), "invalid delegated integration actor allowlist")
     require(all(isinstance(c[k], str) and SHA.fullmatch(c[k])
                 for k in ("tooling_sha", "candidate_workflow_blob")), "invalid immutable pin")
     require(isinstance(c["protection_digest"], str) and HEX.fullmatch(c["protection_digest"]),
