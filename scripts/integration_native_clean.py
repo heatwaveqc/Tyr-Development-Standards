@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""Clean singleton integration under the revised #48/#65 native contract.
+
+No installation or opt-in is supplied by this module. GitHub remains the
+merge authority; expected head is not an expected-base CAS.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, HTTPRedirectHandler, build_opener
+
+import authorized_integration_executor as existing
+import integration_control_grant as grants
+import integration_native_result as native
+import integration_ordinary_receipt as ordinary
+import integration_policy
+import integration_queue as queue
+
+MARKER = "tyr-native-integration:v1 "
+REPO = ordinary.REPO
+TARGET = "main"
+TYPES = {"deletion", "non_fast_forward", "pull_request", "required_status_checks"}
+MAX_RECORDS = 1000
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+def ident(n):
+    return type(n) is int and n > 0
+
+def utc():
+    return datetime.now(timezone.utc)
+
+def normalized_rules(rules):
+    require(isinstance(rules, list) and len(rules) == len(TYPES), "unexpected native rules")
+    result = []
+    for rule in rules:
+        require(isinstance(rule, dict) and rule.get("type") in TYPES
+                and isinstance(rule.get("parameters", {}), dict), "unknown native rule")
+        result.append({"type": rule["type"], "parameters": rule.get("parameters", {})})
+    require({x["type"] for x in result} == TYPES, "incomplete native rules")
+    return sorted(result, key=lambda x:x["type"])
+
+def verify_baseline_shape(b):
+    require(isinstance(b, dict) and set(b) == {"ruleset_id","verified_at","evidence",
+            "no_bypass","rules"} and ident(b["ruleset_id"]) and b["no_bypass"] is True
+            and isinstance(b["evidence"],str) and b["evidence"].startswith(
+                "https://github.com/"+REPO+"/issues/") and len(b["evidence"])<=500,
+            "owner-verified settings baseline missing")
+    grants.stamp(b["verified_at"])
+    rules = {r["type"]:r["parameters"] for r in normalized_rules(b["rules"])}
+    require(rules["deletion"]=={} and rules["non_fast_forward"]=={},
+            "ref protection baseline mismatch")
+    p = rules["pull_request"]
+    require(set(p)<= {"required_approving_review_count","dismiss_stale_reviews_on_push",
+                     "require_code_owner_review","require_last_push_approval",
+                     "required_review_thread_resolution","allowed_merge_methods",
+                     "required_reviewers","require_extra_approval_for_unattributed_changes"}
+            and type(p.get("required_approving_review_count")) is int
+            and p["required_approving_review_count"]==0
+            and all(p.get(k) is False for k in ("require_code_owner_review",
+                      "require_last_push_approval","required_review_thread_resolution"))
+            and type(p.get("dismiss_stale_reviews_on_push")) is bool
+            and p.get("required_reviewers",[])==[]
+            and type(p.get("require_extra_approval_for_unattributed_changes",False)) is bool
+            and "merge" in p.get("allowed_merge_methods",[]),
+            "unsupported native review or merge baseline")
+    c = rules["required_status_checks"]
+    require(set(c)=={"strict_required_status_checks_policy","do_not_enforce_on_create",
+                    "required_status_checks"}
+            and c["strict_required_status_checks_policy"] is True
+            and c["do_not_enforce_on_create"] is False
+            and c["required_status_checks"]==[{"context":ordinary.CONTEXT,
+                                                "integration_id":ordinary.APP_ID}],
+            "strict app-bound required context baseline mismatch")
+    return normalized_rules(b["rules"])
+
+def validate_config(cfg, policy):
+    fields = {"schema","mode","repository","target","tooling_sha","caller",
+              "candidate_workflow_blob","allowed_paths","integrator_ids","authorization",
+              "baseline","ledger"}
+    require(isinstance(cfg,dict) and set(cfg)==fields and type(cfg["schema"]) is int
+            and cfg["schema"]==1 and cfg["mode"] in ("shadow","native")
+            and cfg["repository"]==policy["repository"]==REPO
+            and cfg["target"]==policy["default_branch"]==TARGET
+            and TARGET in policy["targets"], "unsupported native singleton config")
+    for k in ("tooling_sha","candidate_workflow_blob"):
+        ordinary.sha(cfg[k])
+    require(isinstance(cfg["caller"],str) and re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml",cfg["caller"]),
+            "invalid trusted caller")
+    require(existing.unique_ids(cfg["integrator_ids"]), "invalid integrator allowlist")
+    grants.validate_config(cfg["authorization"])
+    require(cfg["authorization"]["mode"]=="issue-comment", "trusted issue grant required")
+    require(isinstance(cfg["allowed_paths"],list) and bool(cfg["allowed_paths"])
+            and all(isinstance(p,str) and p and not p.startswith("/") and
+                    not any(x in p for x in ("*","?","[","\\"))
+                    and all(x not in ("",".","..") for x in p.split("/"))
+                    for p in cfg["allowed_paths"])
+            and len(set(cfg["allowed_paths"]))==len(cfg["allowed_paths"]), "invalid path scope")
+    verify_baseline_shape(cfg["baseline"])
+    l=cfg["ledger"]
+    require(isinstance(l,dict) and set(l)=={"issue_number","issue_id","writer_id","app_ids"}
+            and all(ident(l[k]) for k in ("issue_number","issue_id","writer_id"))
+            and l["issue_number"]==policy["ledger_issue"]
+            and isinstance(l["app_ids"],list) and bool(l["app_ids"])
+            and all(x is None or ident(x) for x in l["app_ids"])
+            and len(set(l["app_ids"]))==len(l["app_ids"]), "invalid existing ledger config")
+    return cfg
+
+def baseline(api,cfg):
+    """Check ordinary visible enforcement against owner-reviewed baseline.
+
+    Missing administrative bypass fields are not assumed empty. Native
+    enforcement is trusted under the explicit reviewed local baseline.
+    """
+    b=cfg["baseline"]
+    expected=verify_baseline_shape(b)
+    repo=api.get("")
+    branch=api.get("/branches/"+TARGET)
+    require(repo.get("full_name")==REPO and repo.get("default_branch")==TARGET
+            and repo.get("allow_merge_commit") is True and branch.get("name")==TARGET
+            and branch.get("protected") is True
+            and branch.get("protection",{}).get("enabled") is False,
+            "known repository/protection drift")
+    rules=list(api.pages("/rules/branches/"+TARGET))
+    require(all(x.get("ruleset_id")==b["ruleset_id"] and
+                x.get("ruleset_source_type")=="Repository" and x.get("ruleset_source")==REPO
+                for x in rules) and normalized_rules(rules)==expected,
+            "effective native rules differ from reviewed baseline")
+    # Ordinary access may redact bypass_actors. Observe contradictions if
+    # visible; no privileged token or admin endpoint access requirement.
+    try:
+        detail=api.get("/rulesets/"+str(b["ruleset_id"]))
+    except HTTPError as exc:
+        if exc.code not in (403,404):
+            raise
+        detail=None
+    if detail is not None:
+        require(detail.get("id")==b["ruleset_id"] and detail.get("enforcement")=="active"
+                and detail.get("conditions")=={"ref_name":{"include":["refs/heads/main"],"exclude":[]}}
+                and normalized_rules(detail["rules"])==expected
+                and ("bypass_actors" not in detail or detail["bypass_actors"]==[])
+                and ("current_user_can_bypass" not in detail or detail["current_user_can_bypass"]=="never"),
+                "visible native settings contradict verified baseline")
+    return existing.digest(b)
+
+def paths(files):
+    require(isinstance(files,list) and len(files)<3000, "incomplete path inventory")
+    result=set()
+    names=set()
+    for f in files:
+        require(isinstance(f,dict) and f.get("status") in
+                ("added","removed","modified","renamed","copied","changed"),
+                "unknown file change")
+        name=f.get("filename")
+        require(isinstance(name,str) and name and name not in names, "ambiguous changed path")
+        names.add(name)
+        keys=("filename","previous_filename") if f["status"] in ("renamed","copied") else ("filename",)
+        for key in keys:
+            p=f.get(key)
+            require(isinstance(p,str) and p and not p.startswith("/")
+                    and all(x not in ("",".","..") for x in p.split("/")), "invalid changed path")
+            result.add(p)
+        require("previous_filename" not in f or "previous_filename" in keys,
+                "ambiguous rename source")
+    return sorted(result)
+
+def overlaps(a,b):
+    return any(x==y or x.startswith(y+"/") or y.startswith(x+"/") for x in a for y in b)
+
+def pr_paths(api,pr):
+    files=list(api.pages("/pulls/"+str(pr["number"])+"/files"))
+    require(type(pr.get("changed_files")) is int and len(files)==pr["changed_files"],
+            "incomplete PR file inventory")
+    return paths(files)
+
+def baseline_changes(api,head,base):
+    """Complete net target delta from merge base; ambiguous/large comparisons hold."""
+    comparison=api.get("/compare/"+head+"..."+base+"?per_page=100")
+    require(comparison["base_commit"]["sha"]==head, "comparison head mismatch")
+    ancestor=ordinary.sha(comparison["merge_base_commit"]["sha"])
+    ahead=comparison["ahead_by"]
+    behind=comparison["behind_by"]
+    require(type(ahead) is int and type(behind) is int and 0<=ahead<100 and behind>=0
+            and comparison["total_commits"]==ahead and len(comparison["commits"])==ahead
+            and comparison["status"] in ("ahead","behind","identical","diverged")
+            and (ahead==0 and ancestor==base or ahead>0 and comparison["commits"][-1]["sha"]==base),
+            "target comparison incomplete or inconsistent")
+    files=comparison["files"]
+    require(len(files)<300, "target changed paths possibly truncated")
+    result=set(paths(files))
+    # Include paths changed then reverted on the intervening first/other
+    # parent history; a net diff alone could hide collisions.
+    for commit in comparison["commits"]:
+        revision=ordinary.sha(commit["sha"])
+        detail=api.get("/commits/"+revision+"?per_page=100")
+        require(detail["sha"]==revision and len(detail["files"])<100,
+                "intervening commit file inventory incomplete")
+        result.update(paths(detail["files"]))
+    return sorted(result),ancestor
+
+def eligible(api,row,policy,cfg):
+    existing.validate_paths(row,cfg["allowed_paths"])
+    pr=existing.live_candidate(api,row,policy)
+    own=pr_paths(api,pr)
+    require(own==row["paths"], "reviewed path set changed")
+    pulls=list(api.pages("/pulls?state=open&sort=created&direction=asc"))
+    require(len(pulls)<1000 and all(ident(p.get("number")) for p in pulls)
+            and len({p["number"] for p in pulls})==len(pulls),"ambiguous open PR inventory")
+    found=False
+    for p in pulls:
+        if p["base"]["ref"]!=TARGET:
+            continue
+        n=p["number"]
+        if n==row["pr"]:
+            found=True
+            require(p["head"]["sha"]==row["head"], "selected PR changed")
+            continue
+        other=api.get("/pulls/"+str(n))
+        require(other["state"]=="open" and other["base"]["ref"]==TARGET
+                and other["head"]["sha"]==p["head"]["sha"],"queued PR changed")
+        require(not overlaps(own,pr_paths(api,other)), "overlapping queued paths")
+    require(found,"selected PR absent from open inventory")
+    changed,ancestor=baseline_changes(api,row["head"],row["candidate"]["base"])
+    require(not overlaps(own,changed),"overlapping intervening target changes")
+    # Initial pilot does not rewrite/advance the reviewed head. An explicit
+    # mechanical refresh grant and native reconciliation are a later slice.
+    require(ancestor==row["candidate"]["base"],"clean baseline advance requires refresh/review")
+    require(pr.get("mergeable_state") not in ("dirty","blocked","behind","draft","unknown"),
+            "native mergeability requires attention")
+    return pr
+
+def evaluate(api,row,policy,cfg,read_log,clock=utc):
+    result={"pr":row["pr"],"state":"blocked"}
+    try:
+        require(row.get("candidate") and row.get("handoff"),"missing current candidate/handoff")
+        pr=eligible(api,row,policy,cfg)
+        snapshot=existing.binding(REPO,row,existing.digest({"integration":policy,"executor":cfg}))
+        result["snapshot"]=snapshot
+        auth=existing.authorization(api,pr,snapshot,cfg,clock())
+        protection=baseline(api,cfg)
+        receipt=ordinary.observe(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log)
+        # Required native head check is bound by the ordinary receipt. Failed
+        # or pending extra head checks are exceptions, not auto-repair tasks.
+        checks=queue.latest_checks(list(api.pages("/commits/"+row["head"]+"/check-runs?filter=all","check_runs")))
+        require(bool(checks) and all(c["status"]=="completed" and c["conclusion"] in
+                                    ("success","neutral","skipped") for c in checks),
+                "other head CI pending or failed")
+        require(eligible(api,row,policy,cfg) and baseline(api,cfg)==protection
+                and existing.authorization(api,pr,snapshot,cfg,clock())==auth,
+                "candidate, baseline or authorization changed")
+        result.update(state="shadow-pass",authorization=auth,receipt=receipt,baseline=protection)
+    except (ValueError,KeyError,TypeError,AttributeError,RuntimeError,OSError,subprocess.TimeoutExpired) as exc:
+        result["reason"]=str(exc) if isinstance(exc,(existing.Stop,ordinary.ReceiptStop)) else "eligibility/evidence hold: "+type(exc).__name__
+        # Only locally generated diagnostic strings; never output arbitrary API prose.
+        if type(exc) is ValueError:
+            result["reason"]=str(exc)[:200] if str(exc) in SAFE_REASONS else "eligibility/evidence hold: ValueError"
+    return result
+
+SAFE_REASONS={"overlapping queued paths","overlapping intervening target changes",
+              "clean baseline advance requires refresh/review","native mergeability requires attention",
+              "other head CI pending or failed","effective native rules differ from reviewed baseline",
+              "visible native settings contradict verified baseline","known repository/protection drift",
+              "missing current candidate/handoff","candidate, baseline or authorization changed"}
+
+def ledger_identity(api,cfg):
+    l=cfg["ledger"]
+    return grants.issue_identity(api,{"issue_number":l["issue_number"],"issue_id":l["issue_id"]},api.root)
+
+def event_body(event):
+    return MARKER+grants.canonical(event)
+
+def parse_event(comment,cfg,api):
+    l=cfg["ledger"]
+    require(ident(comment.get("id")) and (comment.get("user") or {}).get("id")==l["writer_id"]
+            and comment.get("author_association") in ("OWNER","MEMBER","COLLABORATOR","NONE")
+            and comment.get("issue_url")==api.root+"/issues/"+str(l["issue_number"])
+            and comment.get("url")==api.root+"/issues/comments/"+str(comment["id"])
+            and comment.get("created_at")==comment.get("updated_at")
+            and "performed_via_github_app" in comment,"untrusted or edited attempt record")
+    app=comment["performed_via_github_app"]
+    require((None if app is None else app["id"]) in l["app_ids"],"untrusted attempt writer transport")
+    grants.stamp(comment["created_at"])
+    body=comment["body"]
+    require(len(body)<=16000 and body.startswith(MARKER),"invalid attempt record")
+    event=json.loads(body[len(MARKER):],object_pairs_hook=grants.unique)
+    require(event_body(event)==body,"noncanonical attempt record")
+    return event
+
+def records(api,cfg):
+    count=ledger_identity(api,cfg)
+    comments=list(api.pages("/issues/"+str(cfg["ledger"]["issue_number"])+"/comments"))
+    require(count==len(comments)<=MAX_RECORDS and len({c["id"] for c in comments})==len(comments)
+            and ledger_identity(api,cfg)==count,"ledger inventory unstable")
+    attempts={}
+    consumed=set()
+    for comment in sorted(comments,key=lambda c:c["id"]):
+        if not (comment.get("body") or "").startswith(MARKER):
+            continue
+        # Untrusted ordinary comments cannot manufacture an attempt, but a
+        # malformed record by the configured writer must hold execution.
+        if (comment.get("user") or {}).get("id")!=cfg["ledger"]["writer_id"]:
+            continue
+        e=parse_event(comment,cfg,api)
+        k=e["key"]
+        require(isinstance(k,str) and re.fullmatch(r"[0-9a-f]{64}",k),"invalid attempt key")
+        if e["kind"]=="before":
+            require(set(e)=={"kind","key","grant_id","snapshot","receipt","run_id","run_attempt","qa"}
+                    and ident(e["grant_id"]) and ident(e["run_id"]) and ident(e["run_attempt"])
+                    and k==existing.digest({"grant_id":e["grant_id"],"snapshot":e["snapshot"]})
+                    and k not in attempts and e["grant_id"] not in consumed
+                    and isinstance(e["qa"],list) and len(e["qa"])<=50
+                    and all(isinstance(x,str) and 0<len(x)<=500 for x in e["qa"]),
+                    "ambiguous or repeated attempt record")
+            native.check_snapshot(e["snapshot"],REPO,TARGET)
+            ordinary.validate_receipt(e["receipt"],e["snapshot"])
+            consumed.add(e["grant_id"])
+            attempts[k]={"before":e,"after":None}
+        else:
+            require(e["kind"]=="after" and set(e)=={"kind","key","state","result"}
+                    and k in attempts and attempts[k]["after"] is None
+                    and e["state"] in ("integrated","rejected","not-submitted"),
+                    "invalid attempt disposition")
+            attempts[k]["after"]=e
+    return attempts,consumed
+
+def append(writer,api,cfg,event):
+    comment=writer.record(cfg["ledger"]["issue_number"],event_body(event))
+    require(parse_event(comment,cfg,api)==event,"attempt write readback mismatch")
+    live=api.get("/issues/comments/"+str(comment["id"]))
+    require(parse_event(live,cfg,api)==event,"attempt record not durably observed")
+
+def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=None,clock=utc):
+    """One transaction per invocation. Native caller must serialize target.
+
+    An interrupted before-record holds the target until reconciled; it never
+    permits another submission. No Git journal, force push, or admin token.
+    """
+    validate_config(cfg,policy)
+    require(api.root=="https://api.github.com/repos/"+REPO,"repository mismatch")
+    enabled=cfg["mode"]=="native"
+    require(not enabled or (writer is not None and callable(trust) and ident(run_id)
+                            and ident(run_attempt)), "native caller not locally opted in")
+    attempts,consumed=records(api,cfg)
+    pending=[a["before"] for a in attempts.values() if a["after"] is None]
+    if pending:
+        if len(pending)!=1:
+            return {"state":"hold","reason":"multiple unresolved attempts"}
+        before=pending[0]
+        result=native.acquire(api,before["snapshot"],repository=REPO,target=TARGET)
+        if result["state"]=="integrated" and enabled:
+            trust()
+            append(writer,api,cfg,{"kind":"after","key":before["key"],"state":"integrated","result":result})
+        return {"state":"reconciled" if result["state"]=="integrated" else "hold",
+                "result":result,"retry_allowed":False}
+    inventory=queue.inventory(api,[TARGET])
+    outcomes=[]
+    for row in inventory["rows"]:
+        if row["target"]!=TARGET or not row.get("candidate"):
+            continue
+        result=evaluate(api,row,policy,cfg,read_log,clock)
+        outcomes.append(result)
+        if result["state"]!="shadow-pass":
+            continue
+        auth=result["authorization"]
+        if auth["review_id"] in consumed:
+            result.update(state="blocked",reason="grant already attempted")
+            continue
+        issue=row["handoff"]["acceptance"]
+        obligations=qa.get(issue)
+        if not isinstance(obligations,list) or len(obligations)>50 or not all(
+                isinstance(x,str) and 0<len(x)<=500 for x in obligations):
+            result.update(state="blocked",reason="explicit QA obligations missing")
+            continue
+        if not enabled:
+            continue
+        trust()
+        # Re-read all evidence and the existing attempt inventory before
+        # recording intent. No subsequent run blindly replays this record.
+        if evaluate(api,row,policy,cfg,read_log,clock)!=result or records(api,cfg)!=(attempts,consumed):
+            return {"state":"hold","reason":"changed evidence before checkpoint"}
+        snapshot=result["snapshot"]
+        key=existing.digest({"grant_id":auth["review_id"],"snapshot":snapshot})
+        before={"kind":"before","key":key,"grant_id":auth["review_id"],"snapshot":snapshot,
+                "receipt":result["receipt"],"run_id":run_id,"run_attempt":run_attempt,"qa":obligations}
+        append(writer,api,cfg,before)
+        try:
+            trust()
+            require(evaluate(api,row,policy,cfg,read_log,clock)==result,"evidence moved")
+            current,used=records(api,cfg)
+            require(current.get(key)=={"before":before,"after":None} and
+                    len([x for x in current.values() if x["after"] is None])==1
+                    and auth["review_id"] in used,"attempt checkpoint changed")
+            # Last live identity and grant recheck, immediately before native
+            # submission. Owner accepts residual check-to-merge race.
+            pr=existing.live_candidate(api,row,policy)
+            require(existing.authorization(api,pr,snapshot,cfg,clock())==auth,"grant revoked")
+        except (ValueError,KeyError,TypeError,RuntimeError,OSError):
+            append(writer,api,cfg,{"kind":"after","key":key,"state":"not-submitted",
+                                   "result":{"reason":"last evidence recheck failed"}})
+            return {"state":"hold","reason":"last evidence recheck failed"}
+        try:
+            response=writer.merge(row["pr"],row["head"])
+        except HTTPError as exc:
+            if exc.code in (405,409,422):
+                result=native.acquire(api,snapshot,repository=REPO,target=TARGET)
+                if result["state"]=="open-unresolved":
+                    append(writer,api,cfg,{"kind":"after","key":key,"state":"rejected","result":result})
+                    return {"state":"rejected","result":result,"retry_allowed":False}
+            return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
+        except (ValueError,RuntimeError,OSError):
+            return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
+        result=native.acquire(api,snapshot,repository=REPO,target=TARGET)
+        if (response.get("merged") is True and result["state"]=="integrated"
+                and response.get("sha")==result["merge_commit"]):
+            append(writer,api,cfg,{"kind":"after","key":key,"state":"integrated","result":result})
+            return {"state":"integrated","result":result,"retry_allowed":False}
+        return {"state":"hold","result":result,"retry_allowed":False}
+    return {"state":"shadow" if not enabled else "idle","results":outcomes}
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+class NativeWriter:
+    """Only the two repository-local native operations, no retry or ref API."""
+    def __init__(self,api):
+        require(api.root=="https://api.github.com/repos/"+REPO,"writer repository mismatch")
+        self.api=api
+        self.opener=build_opener(NoRedirect())
+    def request(self,path,method,payload):
+        headers=dict(self.api.headers,**{"Content-Type":"application/json"})
+        req=Request(self.api.root+path,headers=headers,
+                    data=json.dumps(payload).encode(),method=method)
+        with self.opener.open(req,timeout=30) as response:
+            return json.load(response)
+    def record(self,issue,body):
+        require(ident(issue) and body.startswith(MARKER),"invalid record request")
+        return self.request("/issues/"+str(issue)+"/comments","POST",{"body":body})
+    def merge(self,pr,head):
+        require(ident(pr),"invalid native PR")
+        return self.request("/pulls/"+str(pr)+"/merge","PUT",
+                            {"sha":ordinary.sha(head),"merge_method":"merge"})
+
+def trusted(api,cfg,env,event):
+    require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
+            and env.get("GITHUB_WORKFLOW_REF")==REPO+"/.github/workflows/"+cfg["caller"]+"@refs/heads/main"
+            and event.get("repository",{}).get("full_name")==REPO
+            and event.get("repository",{}).get("default_branch")==TARGET
+            and ident(event.get("sender",{}).get("id"))
+            and event["sender"].get("login")==env.get("GITHUB_ACTOR")
+            and api.get("/git/ref/heads/main")["object"]["sha"]==env.get("GITHUB_SHA"),
+            "untrusted default-branch controller context")
+    kind=env.get("GITHUB_EVENT_NAME")
+    require(kind in ("schedule","workflow_dispatch","workflow_run"),"unsupported trigger")
+    if kind=="workflow_run":
+        run=event.get("workflow_run",{})
+        require(event.get("action")=="completed" and run.get("status")=="completed"
+                and run.get("event")=="pull_request" and run.get("path","").split("@")[0]==ordinary.PATH
+                and (run.get("head_repository") or {}).get("full_name")==REPO,
+                "untrusted ordinary CI completion event")
+
+def main():
+    p=argparse.ArgumentParser()
+    for name in ("policy","executor","qa","output"):
+        p.add_argument("--"+name,required=True)
+    args=p.parse_args()
+    env=os.environ
+    revision=ordinary.sha(env["GITHUB_SHA"])
+    for path in (args.policy,args.executor,args.qa):
+        existing.verify_trusted_input(path,revision)
+    policy=integration_policy.load(args.policy)
+    cfg=validate_config(json.loads(Path(args.executor).read_text()),policy)
+    pin=subprocess.check_output(["git","-C",str(Path(__file__).resolve().parent),
+                                 "rev-parse","HEAD"],text=True).strip()
+    require(pin==cfg["tooling_sha"],"tooling revision not pinned")
+    token=env["GITHUB_TOKEN"]
+    api=queue.API(REPO,token)
+    event=json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+    def trust():
+        trusted(api,cfg,env,event)
+        require(cfg["mode"]!="native" or env.get("TYR_NATIVE_INTEGRATION_ENABLED")=="true",
+                "native mode not explicitly enabled")
+    trust()
+    def read_log(jid):
+        require(ident(jid),"invalid job log identity")
+        # gh handles native Actions log download redirect. No candidate code
+        # runs here; credentials only passed to the trusted CLI process.
+        child=dict(os.environ,GH_TOKEN=token)
+        return subprocess.check_output(["gh","api",f"repos/{REPO}/actions/jobs/{jid}/logs"],
+                                       env=child,timeout=60)
+    result=run_once(api,policy,cfg,read_log,qa=json.loads(Path(args.qa).read_text()),
+                    run_id=int(env["GITHUB_RUN_ID"]),run_attempt=int(env["GITHUB_RUN_ATTEMPT"]),
+                    writer=NativeWriter(api) if cfg["mode"]=="native" else None,trust=trust)
+    Path(args.output).write_text(json.dumps(result,indent=2)+"\n")
+    print("Native singleton:",result["state"])
+
+if __name__=="__main__":
+    main()
