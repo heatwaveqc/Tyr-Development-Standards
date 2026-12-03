@@ -535,23 +535,124 @@ class NativeWriter:
         return self.request("/pulls/"+str(pr)+"/merge","PUT",
                             {"sha":ordinary.sha(head),"merge_method":"merge"})
 
+# Schedule payload is not a normal webhook. The native run and workflow
+# metadata are authoritative for this trigger, not a fabricated sender.
+SCHEDULE = "17,47 * * * *"
+TRUST_CODES = frozenset({
+    "trust-context","trust-live-main","trust-trigger","trust-payload",
+    "trust-webhook-repository","trust-webhook-sender","trust-ci-completion",
+    "trust-schedule-context","trust-schedule-repository","trust-schedule-workflow",
+    "trust-schedule-run","trust-schedule-actor","trust-schedule-payload",
+    "trust-schedule-readback",
+})
+
+class TrustStop(ValueError):
+    def __init__(self,code):
+        super().__init__(code if code in TRUST_CODES else "trust-context")
+
+def trust_require(ok,code):
+    if not ok:
+        raise TrustStop(code)
+
+def context_id(env,key):
+    raw=env.get(key)
+    trust_require(isinstance(raw,str) and re.fullmatch(r"[1-9][0-9]{0,19}",raw),
+                  "trust-schedule-context")
+    return int(raw)
+
+def scheduled_trust(api,cfg,env,event):
+    rid=context_id(env,"GITHUB_RUN_ID")
+    attempt=context_id(env,"GITHUB_RUN_ATTEMPT")
+    repo_id=context_id(env,"GITHUB_REPOSITORY_ID")
+    actor_id=context_id(env,"GITHUB_ACTOR_ID")
+    actor=env.get("GITHUB_ACTOR")
+    triggering=env.get("GITHUB_TRIGGERING_ACTOR")
+    trust_require(isinstance(actor,str) and bool(actor) and isinstance(triggering,str)
+                  and bool(triggering),"trust-schedule-context")
+    path=".github/workflows/"+cfg["caller"]
+    try:
+        repo=api.get("")
+        workflow=api.get("/actions/workflows/"+cfg["caller"])
+        run=api.get("/actions/runs/"+str(rid))
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+        raise TrustStop("trust-schedule-readback") from None
+    def same_repo(value):
+        return (isinstance(value,dict) and value.get("full_name")==REPO
+                and ident(value.get("id")) and value["id"]==repo_id)
+    trust_require(same_repo(repo) and repo.get("default_branch")==TARGET,
+                  "trust-schedule-repository")
+    trust_require(isinstance(workflow,dict) and ident(workflow.get("id"))
+                  and workflow.get("path")==path and workflow.get("state")=="active",
+                  "trust-schedule-workflow")
+    trust_require(isinstance(run,dict) and ident(run.get("id")) and run["id"]==rid
+                  and ident(run.get("run_attempt")) and run["run_attempt"]==attempt
+                  and run.get("event")=="schedule" and run.get("head_branch")==TARGET
+                  and run.get("head_sha")==env.get("GITHUB_SHA")
+                  and run.get("path")==path and run.get("workflow_id")==workflow["id"]
+                  and run.get("status")=="in_progress"
+                  and same_repo(run.get("repository")) and same_repo(run.get("head_repository")),
+                  "trust-schedule-run")
+    native_actor=run.get("actor")
+    native_trigger=run.get("triggering_actor")
+    trust_require(isinstance(native_actor,dict) and ident(native_actor.get("id"))
+                  and native_actor["id"]==actor_id and native_actor.get("login")==actor
+                  and isinstance(native_trigger,dict) and ident(native_trigger.get("id"))
+                  and native_trigger.get("login")==triggering
+                  and (triggering!=actor or native_trigger["id"]==actor_id),
+                  "trust-schedule-actor")
+    # GitHub lists schedule webhook payload as N/A. Absence is allowed;
+    # if fields are actually present, they must not contradict native data.
+    if "schedule" in event:
+        trust_require(event["schedule"]==SCHEDULE,"trust-schedule-payload")
+    if "repository" in event:
+        payload=event["repository"]
+        trust_require(isinstance(payload,dict)
+                      and payload.get("full_name")==REPO
+                      and ("id" not in payload or (ident(payload["id"]) and payload["id"]==repo_id))
+                      and ("default_branch" not in payload or payload["default_branch"]==TARGET),
+                      "trust-schedule-payload")
+    if "sender" in event:
+        sender=event["sender"]
+        trust_require(isinstance(sender,dict) and ident(sender.get("id"))
+                      and sender["id"]==actor_id and sender.get("login")==actor,
+                      "trust-schedule-payload")
+    for key,want in (("ref","refs/heads/main"),("sha",env.get("GITHUB_SHA")),
+                     ("after",env.get("GITHUB_SHA")),("event","schedule")):
+        trust_require(key not in event or event[key]==want,"trust-schedule-payload")
+    trust_require("workflow_run" not in event,"trust-schedule-payload")
+
 def trusted(api,cfg,env,event):
-    require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
-            and env.get("GITHUB_WORKFLOW_REF")==REPO+"/.github/workflows/"+cfg["caller"]+"@refs/heads/main"
-            and event.get("repository",{}).get("full_name")==REPO
-            and event.get("repository",{}).get("default_branch")==TARGET
-            and ident(event.get("sender",{}).get("id"))
-            and event["sender"].get("login")==env.get("GITHUB_ACTOR")
-            and api.get("/git/ref/heads/main")["object"]["sha"]==env.get("GITHUB_SHA"),
-            "untrusted default-branch controller context")
+    trust_require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
+                  and env.get("GITHUB_WORKFLOW_REF")==REPO+"/.github/workflows/"+cfg["caller"]+"@refs/heads/main"
+                  and isinstance(env.get("GITHUB_SHA"),str)
+                  and re.fullmatch(r"[0-9a-f]{40}",env["GITHUB_SHA"]),
+                  "trust-context")
+    trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+                  "trust-live-main")
     kind=env.get("GITHUB_EVENT_NAME")
-    require(kind in ("schedule","workflow_dispatch","workflow_run"),"unsupported trigger")
+    trust_require(kind in ("schedule","workflow_dispatch","workflow_run"),"trust-trigger")
+    trust_require(isinstance(event,dict),"trust-payload")
+    if kind=="schedule":
+        scheduled_trust(api,cfg,env,event)
+        # Recheck main after the metadata reads.
+        trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+                      "trust-live-main")
+        return
+    repo=event.get("repository")
+    sender=event.get("sender")
+    trust_require(isinstance(repo,dict) and repo.get("full_name")==REPO
+                  and repo.get("default_branch")==TARGET,"trust-webhook-repository")
+    trust_require(isinstance(sender,dict) and ident(sender.get("id"))
+                  and sender.get("login")==env.get("GITHUB_ACTOR"),"trust-webhook-sender")
     if kind=="workflow_run":
         run=event.get("workflow_run",{})
-        require(event.get("action")=="completed" and run.get("status")=="completed"
-                and run.get("event") in ("pull_request","workflow_dispatch") and run.get("path","").split("@")[0]==ordinary.PATH
-                and (run.get("head_repository") or {}).get("full_name")==REPO,
-                "untrusted ordinary CI completion event")
+        trust_require(isinstance(run,dict) and event.get("action")=="completed"
+                and run.get("status")=="completed"
+                and run.get("event") in ("pull_request","workflow_dispatch")
+                and isinstance(run.get("path"),str) and run["path"].split("@")[0]==ordinary.PATH
+                and isinstance(run.get("head_repository"),dict)
+                and run["head_repository"].get("full_name")==REPO,
+                "trust-ci-completion")
 
 def main():
     p=argparse.ArgumentParser()
