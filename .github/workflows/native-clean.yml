@@ -1,0 +1,46 @@
+name: Tyr Shadow — native clean integration
+on:
+  workflow_run:
+    workflows: [Standards required validation]
+    types: [completed]
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+  issues: read
+concurrency:
+  group: tyr-native-integration-main
+  cancel-in-progress: false
+jobs:
+  shadow:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       ((github.event.workflow_run.event == 'pull_request' ||
+         github.event.workflow_run.event == 'workflow_dispatch') &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted local configuration
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: local
+      - name: Checkout immutable reviewed tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: '1b264d1a8ab2408158b2d740304251ab662b0865'
+          persist-credentials: false
+          path: tooling
+      - name: Observe native integration without write capability
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B local/scripts/integration_shadow_report.py --local local --tooling tooling

@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "mode": "shadow",
+  "repository": "heatwaveqc/Tyr-Development-Standards",
+  "target": "main",
+  "tooling_sha": "1b264d1a8ab2408158b2d740304251ab662b0865",
+  "caller": "native-clean.yml",
+  "candidate_workflow_blob": "d8e85f46a2275e2b8fd0673ebffefc7cb4715952",
+  "allowed_paths": [
+    "docs/integration-shadow-pilot.md"
+  ],
+  "integrator_ids": [
+    22598785
+  ],
+  "authorization": {
+    "mode": "issue-comment",
+    "issue_number": 48,
+    "issue_id": 6771650296,
+    "allowed_app_ids": [
+      null,
+      1144995
+    ]
+  },
+  "baseline": {
+    "ruleset_id": 28670522,
+    "verified_at": "2026-12-03T18:13:18Z",
+    "evidence": "https://github.com/heatwaveqc/Tyr-Development-Standards/issues/48#issuecomment-7387802050",
+    "no_bypass": true,
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 0,
+          "dismiss_stale_reviews_on_push": false,
+          "required_reviewers": [],
+          "require_code_owner_review": false,
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false,
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": [
+            "merge",
+            "squash",
+            "rebase"
+          ]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": true,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [
+            {
+              "context": "standards-required",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "ledger": {
+    "issue_number": 48,
+    "issue_id": 6771650296,
+    "writer_id": 22598785,
+    "app_ids": [
+      null,
+      1144995
+    ]
+  },
+  "allow_clean_advance": false
+}

@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "repository": "heatwaveqc/Tyr-Development-Standards",
+  "default_branch": "main",
+  "targets": [
+    "main"
+  ],
+  "candidate_targets": [
+    "main"
+  ],
+  "packwiz_targets": [],
+  "dashboard_issue": 44,
+  "ledger_issue": 48,
+  "publishers": [
+    "heatwaveqc"
+  ],
+  "queue_workflow": "integration-inventory.yml",
+  "candidate_workflow": "standards-gate.yml",
+  "receipt_policy": {
+    "main": {
+      "job": "standards-required",
+      "steps": [
+        "Verify exact checkout and identify Library changes",
+        "Confirm applicable validation completed"
+      ],
+      "fields": [
+        "identity",
+        "freshness"
+      ]
+    }
+  },
+  "ordinary_policy": {
+    "main": {
+      "paths": [
+        "docs/integration-shadow-pilot.md"
+      ],
+      "workflows": {
+        "standards-gate.yml": {
+          "blob": "d8e85f46a2275e2b8fd0673ebffefc7cb4715952",
+          "jobs": [
+            "standards-required"
+          ],
+          "allowed_skipped": []
+        }
+      }
+    }
+  }
+}
