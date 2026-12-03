@@ -233,7 +233,7 @@ def eligible(api,row,policy,cfg):
     # Initial pilot does not rewrite/advance the reviewed head. An explicit
     # mechanical refresh grant and native reconciliation are a later slice.
     require(ancestor==row["candidate"]["base"],"clean baseline advance requires refresh/review")
-    require(pr.get("mergeable_state") not in ("dirty","blocked","behind","draft","unknown"),
+    require(pr.get("mergeable_state") == "clean",
             "native mergeability requires attention")
     return pr
 
@@ -312,7 +312,7 @@ def records(api,cfg):
         k=e["key"]
         require(isinstance(k,str) and re.fullmatch(r"[0-9a-f]{64}",k),"invalid attempt key")
         if e["kind"]=="before":
-            require(set(e)=={"kind","key","grant_id","snapshot","receipt","run_id","run_attempt","qa"}
+            require(set(e)=={"kind","key","grant_id","snapshot","receipt","run_id","run_attempt","qa","authorization","acceptance"}
                     and ident(e["grant_id"]) and ident(e["run_id"]) and ident(e["run_attempt"])
                     and k==existing.digest({"grant_id":e["grant_id"],"snapshot":e["snapshot"]})
                     and k not in attempts and e["grant_id"] not in consumed
@@ -321,6 +321,11 @@ def records(api,cfg):
                     "ambiguous or repeated attempt record")
             native.check_snapshot(e["snapshot"],REPO,TARGET)
             ordinary.validate_receipt(e["receipt"],e["snapshot"])
+            require(e["authorization"]["review_id"]==e["grant_id"]
+                    and e["authorization"]["binding"]==e["snapshot"]
+                    and isinstance(e["acceptance"],str) and re.fullmatch(r"#[1-9]\d*",e["acceptance"]),
+                    "attempt grant or acceptance mismatch")
+            grants.validate_record(e["authorization"])
             consumed.add(e["grant_id"])
             attempts[k]={"before":e,"after":None}
         else:
@@ -389,7 +394,8 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
         snapshot=result["snapshot"]
         key=existing.digest({"grant_id":auth["review_id"],"snapshot":snapshot})
         before={"kind":"before","key":key,"grant_id":auth["review_id"],"snapshot":snapshot,
-                "receipt":result["receipt"],"run_id":run_id,"run_attempt":run_attempt,"qa":obligations}
+                "receipt":result["receipt"],"run_id":run_id,"run_attempt":run_attempt,"qa":obligations,
+                "authorization":auth,"acceptance":issue}
         append(writer,api,cfg,before)
         try:
             trust()
