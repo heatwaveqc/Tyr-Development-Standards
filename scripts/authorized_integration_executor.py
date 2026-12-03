@@ -133,7 +133,7 @@ def review_authorization(pr, reviews, contributors, expected, integrators, now):
     require(len(authorized) == 1, "missing, revoked, expired, self-issued or ambiguous authorization")
     return authorized[0]
 
-def live_candidate(api, row, policy):
+def live_candidate(api, row, policy, handoff_check=None):
     """Recheck the same inventory snapshot using actual Git objects and PR."""
     n = row["pr"]
     pr = api.get(f"/pulls/{n}")
@@ -142,7 +142,7 @@ def live_candidate(api, row, policy):
             (pr["head"].get("repo") or {}).get("full_name") == repo and
             (pr["base"].get("repo") or {}).get("full_name") == repo and
             pr["base"]["ref"] == row["target"] and pr["head"]["sha"] == row["head"] and
-            pr.get("mergeable") is True and queue.handoff_matches(pr, row["handoff"]) and
+            pr.get("mergeable") is True and (handoff_check or queue.handoff_matches)(pr, row["handoff"]) and
             queue.READY in {label["name"] for label in pr.get("labels", [])},
             "PR head, target, handoff, or eligibility changed")
     base = api.get("/git/ref/heads/" + quote(row["target"], safe="/"))["object"]["sha"]

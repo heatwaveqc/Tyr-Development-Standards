@@ -4,11 +4,29 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        required: true
+        type: string
+      head:
+        required: true
+        type: string
+      base:
+        required: true
+        type: string
+      candidate:
+        required: true
+        type: string
+      tree:
+        required: true
+        type: string
 
 # No paths filter: documentation-only PRs must also emit this check.
 # Untrusted candidate code receives neither write credentials nor secrets.
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   standards-required:
@@ -19,7 +37,7 @@ jobs:
       - name: Checkout exact GitHub candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify exact checkout and identify Library changes
@@ -27,26 +45,58 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || inputs.head }}
+          DISPATCH_PR: ${{ inputs.pr }}
+          DISPATCH_BASE: ${{ inputs.base }}
+          DISPATCH_CANDIDATE: ${{ inputs.candidate }}
+          DISPATCH_TREE: ${{ inputs.tree }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          candidate="$GITHUB_SHA"
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            [[ "$DISPATCH_PR" =~ ^[1-9][0-9]*$ ]]
+            [[ "$GITHUB_REF" =~ ^refs/heads/(feature|fix)/[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]
+            [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$DISPATCH_BASE" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$DISPATCH_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$DISPATCH_TREE" =~ ^[0-9a-f]{40}$ ]]
+            test "$GITHUB_SHA" = "$HEAD"
+            BASE="$DISPATCH_BASE"
+            candidate="$DISPATCH_CANDIDATE"
+            # Native PR/target readback; dispatch arguments alone cannot select
+            # a different tree while attaching green to this feature head.
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$DISPATCH_PR" > "$RUNNER_TEMP/dispatch-pr.json"
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" > "$RUNNER_TEMP/dispatch-base.json"
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "${GITHUB_REF#refs/heads/}" \
+              --arg head "$HEAD" --arg base "$BASE" --arg candidate "$candidate" \
+              --argjson number "$DISPATCH_PR" \
+              '.number == $number and .state == "open" and .draft == false and .mergeable == true and
+               .head.repo.full_name == $repo and .base.repo.full_name == $repo and
+               .head.ref == $branch and .head.sha == $head and .base.ref == "main" and
+               .base.sha == $base and .merge_commit_sha == $candidate' "$RUNNER_TEMP/dispatch-pr.json" >/dev/null
+            jq -e --arg base "$BASE" '.object.sha == $base' "$RUNNER_TEMP/dispatch-base.json" >/dev/null
+            test "$(git rev-list --parents -n 1 HEAD)" = "$candidate $BASE $HEAD"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$DISPATCH_TREE"
+            printf 'dispatch-pr=%s\n' "$DISPATCH_PR"
+          fi
           [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$candidate"
           if [[ "$EVENT" == pull_request ]]; then
             [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]]
             test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA $BASE $HEAD"
           elif [[ "$EVENT" == push ]]; then
             git merge-base --is-ancestor "$BASE" "$GITHUB_SHA"
-          else
+          elif [[ "$EVENT" != workflow_dispatch ]]; then
             exit 1
           fi
           tree="$(git rev-parse 'HEAD^{tree}')"
-          printf 'candidate=%s base=%s head=%s tree=%s\n' "$GITHUB_SHA" "$BASE" "$HEAD" "$tree"
+          printf 'candidate=%s base=%s head=%s tree=%s\n' "$candidate" "$BASE" "$HEAD" "$tree"
           # Unknown Git errors fail, rather than masquerading as no changes.
           code=0
-          git diff --quiet "$BASE" "$GITHUB_SHA" -- libraries/tyr-library .github/workflows/tyr-library.yml || code=$?
+          git diff --quiet "$BASE" "$candidate" -- libraries/tyr-library .github/workflows/tyr-library.yml || code=$?
           case "$code" in
             0) echo 'library=false' >> "$GITHUB_OUTPUT" ;;
             1) echo 'library=true' >> "$GITHUB_OUTPUT" ;;
