@@ -2,13 +2,21 @@
 
 Issue #48. No merge API, write credential, branch mutation, release or installed caller is included. This is a deliberately restricted first slice; a green shadow result is **not** merge authorization or a claim of native atomic enforcement.
 
-## Inputs and authorization
+## Owner-approved authorization design correction (2026-12-03)
+
+The required production design must support one owner account as PR author, commit contributor and authorized integrator. Apply the [single-account review contract](../workflows/continuous-integration.md#risk-proportionate-review-and-single-account-operation-owner-decision-2026-12-03). Require a recorded critical review pass and explicit authenticated, bounded, revocable merge grant from the owner or expressly delegated integrator through a reviewed trusted control-plane surface separate from candidate content and source handoff. No second GitHub account or native APPROVED review prerequisite unless independently required by local native protection. Preserve exact binding, expiry, revocation, replay protection, native strict CI, atomic base/head enforcement, isolation and auditability. A shared account cannot authenticate individual agent identities; record actual review mode and workstream, not fictitious independent principals. The coder owns the replacement mechanism/schema and regression coverage in #48; no write pilot until reviewed compatible tooling is installed and all other gates pass.
+
+The single-account shadow grant implementation is described in [control grants](integration-control-grants.md). It does not establish hosted acceptance or enable a write pilot. The following describes the original native-review-only implementation for historical context; it is not the current single-account configuration.
+
+## Original shadow implementation (historical)
+
+### Inputs and authorization
 
 Reuse the existing integration policy, queue inventory, handoff, and exact-candidate receipts. A separate trusted executor configuration pins one default-branch target, immutable tooling revision, reviewed candidate workflow blob, effective protection digest, exact permitted paths and independent GitHub reviewer numeric IDs. Keep it in a reviewed default-branch checkout. The integrator reviews a specific candidate and submits a native APPROVED review, with this exact body (one line):
 
     tyr-integration-merge:v1 {"intent":"merge","binding":{...},"expires":"YYYY-MM-DDTHH:MM:SSZ"}
 
-The binding is the output of binding(repository, inventory_row, digest({"integration":integration_policy,"executor":executor_config})); it includes exact repository, PR, target, head, base, candidate, tree and hashes of scope/handoff, paths and policies. The lease cannot exceed 24 hours from review submission. Preparation/check commands are not merge grants. A normal approval is not a grant. The native reviewer must be distinct from PR author and attributable commit contributors and on the independently configured ID allowlist. Dismiss the review, edit its body to remove the command, or submit a later CHANGES_REQUESTED review to revoke it. Ambiguous grants stop. This conservative choice may make single-account repositories unable to pilot until genuinely independent identities are established; do not relax it to fit an account.
+The binding is the output of binding(repository, inventory_row, digest({"integration":integration_policy,"executor":executor_config})); it includes exact repository, PR, target, head, base, candidate, tree and hashes of scope/handoff, paths and policies. The lease cannot exceed 24 hours from review submission. Preparation/check commands are not merge grants. A normal approval is not a grant. The native reviewer must be distinct from PR author and attributable commit contributors and on the independently configured ID allowlist. Dismiss the review, edit its body to remove the command, or submit a later CHANGES_REQUESTED review to revoke it. Ambiguous grants stop. This describes the current shadow code, not the approved target design. The distinct-account and native APPROVED requirements are superseded by the owner decision above; replace them with a trusted authenticated grant mechanism, not an unchecked bypass. Until corrected, this implementation cannot satisfy the pilot acceptance criteria.
 
 ## Shadow behavior
 

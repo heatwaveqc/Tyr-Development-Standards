@@ -117,10 +117,10 @@ def comment_grant(comment, expected, cfg, integrators, now, root):
             "unknown comment transport")
     app_id = app["id"] if app is not None else None
     require(app_id in cfg["allowed_app_ids"], "unapproved comment transport")
-    # Revoke the original grant by editing it (including replacing its body
-    # with a revocation note) or deleting it. No removable tombstone can
-    # resurrect an otherwise still-live grant. Never restore/edit a grant:
-    # issue a new command instead. GitHub timestamps have second granularity.
+    # Revoke by deleting the original grant comment. Observable edits are
+    # rejected fail-closed, not an approved revocation procedure. No tombstone.
+    # Never edit/restore a grant; issue a new command after review instead.
+    # GitHub timestamps have second granularity.
     created = comment.get("created_at")
     require(created == comment.get("updated_at"), "edited control grant revoked")
     issued = stamp(created)
