@@ -1,0 +1,42 @@
+# UNINSTALLED EXAMPLE. Replace reviewed immutable pins and local paths.
+name: Native clean integration shadow
+on:
+  workflow_run:
+    workflows: [Standards required validation]
+    types: [completed]
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+  issues: read
+concurrency:
+  group: tyr-native-integration-main
+  cancel-in-progress: false
+jobs:
+  shadow:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted local configuration
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: local
+      - name: Checkout immutable reviewed tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: '0000000000000000000000000000000000000000'
+          persist-credentials: false
+          path: tooling
+      - name: Observe clean singleton only
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 tooling/scripts/integration_native_clean.py --policy local/.github/integration-policy.json --executor local/.github/native-clean.json --qa local/.github/integration-qa.json --output native-shadow.json
