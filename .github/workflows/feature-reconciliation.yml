@@ -1,0 +1,73 @@
+name: Feature branch reconciliation
+on:
+  workflow_call:
+    inputs:
+      tooling_ref:
+        description: Exact reviewed Tyr-Development-Standards commit (same pin as uses)
+        required: true
+        type: string
+      targets:
+        description: JSON array of approved shared targets
+        required: true
+        type: string
+      packwiz_targets:
+        description: JSON array of opted-in Packwiz targets
+        required: true
+        type: string
+      writers:
+        description: JSON array of explicitly delegated writer logins
+        required: true
+        type: string
+      phase:
+        required: true
+        type: string
+jobs:
+  reconcile:
+    if: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && (inputs.phase == 'preview' || inputs.phase == 'apply') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: feature-reconciliation-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout consumer default-branch history only
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: consumer
+      - name: Verify immutable tooling ref
+        env:
+          TYR_TOOLING_REF: ${{ inputs.tooling_ref }}
+        run: '[[ "$TYR_TOOLING_REF" =~ ^[0-9a-f]{40}$ ]]'
+      - name: Checkout shared trusted tooling
+        uses: actions/checkout@v4
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: ${{ inputs.tooling_ref }}
+          persist-credentials: false
+          path: trusted
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact tooling and reconcile native objects
+        working-directory: consumer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TYR_TARGETS: ${{ inputs.targets }}
+          TYR_PACKWIZ_TARGETS: ${{ inputs.packwiz_targets }}
+          TYR_WRITERS: ${{ inputs.writers }}
+          TYR_PHASE: ${{ inputs.phase }}
+          TYR_TOOLING_REF: ${{ inputs.tooling_ref }}
+        run: |
+          set -euo pipefail
+          test "$(git -C ../trusted rev-parse HEAD)" = "$TYR_TOOLING_REF"
+          python3 -B ../trusted/scripts/reconcile_feature_branch.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: feature-reconciliation-${{ inputs.phase }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/feature-reconciliation
+          if-no-files-found: warn
+          retention-days: 14

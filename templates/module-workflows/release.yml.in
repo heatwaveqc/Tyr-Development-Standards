@@ -7,20 +7,20 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Rehearse, stage approved draft, or verify published version
+        description: Stage current approved main (default), rehearse, or verify published version
         type: choice
-        options: [rehearse, stage, verify]
-        default: rehearse
+        options: [stage, rehearse, verify]
+        default: stage
       version:
-        description: Exact committed SemVer (required for stage)
+        description: Optional exact committed SemVer (blank = automatic)
         type: string
         default: ''
       source_sha:
-        description: Exact current main SHA (required for stage)
+        description: Optional exact current main SHA (blank = automatic)
         type: string
         default: ''
       ci_run_id:
-        description: Successful exact main module CI run ID (required for stage)
+        description: Optional exact main CI run ID (blank = automatic)
         type: string
         default: ''
       bridge_request:

@@ -6,7 +6,7 @@ import re
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates/module-workflows"
 PINS = dict(CI_PIN="a7d47e9fabad6511c7e1958d24a6c1c1f7a18d22",
-            RELEASE_PIN="0b5f0c30f6b09bb52c3bb7646b3d55e09d67b182",
+            RELEASE_PIN="1e1e3985e6ae33bf95cacb5b7404302c7cbce9f8",
             DISPATCH_PIN="ff5980e8a6697efc39dc02e6dcb53cdbc508f7ff")
 NAMES = ("module-ci.yml", "release.yml", "module-dispatch.yml")
 
@@ -21,6 +21,8 @@ def render(mod_id, gradle_version, console_issue, keep_existing_ci=False,
     pins = PINS if pins is None else pins
     if set(pins) != set(PINS) or not all(re.fullmatch(r"[0-9a-f]{40}", x) for x in pins.values()):
         raise ValueError("Full immutable workflow pins required")
+    if pins["RELEASE_PIN"] != PINS["RELEASE_PIN"]:
+        raise ValueError("One-click caller requires the reviewed compatible release workflow pin")
     if bool(dependency_id) != bool(dependency_range):
         raise ValueError("Both dependency ID and range are required")
     if dependency_id and (not re.fullmatch(r"[a-z][a-z0-9_]+", dependency_id)
