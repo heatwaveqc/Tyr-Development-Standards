@@ -1,3 +1,4 @@
+import base64
 import json
 import tempfile
 import unittest
@@ -42,7 +43,7 @@ class ReleaseTests(unittest.TestCase):
     def test_stage_gate(self):
         self.assertEqual(m.stage_request(request()), (REPO, MOD))
         for key, value in [
-            ("MODE","rehearse"), ("GITHUB_EVENT_NAME","pull_request"),
+            ("GITHUB_RUN_ATTEMPT","2"), ("MODE","rehearse"), ("GITHUB_EVENT_NAME","pull_request"),
             ("GITHUB_REF","refs/heads/feature"), ("GITHUB_ACTOR","other"),
             ("GITHUB_TRIGGERING_ACTOR","other"), ("RELEASE_ENABLED",""),
             ("SOURCE_SHA","d"*40), ("CI_RUN_ID",""), ("CI_PIN","main"),
@@ -50,6 +51,35 @@ class ReleaseTests(unittest.TestCase):
         ]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 m.stage_request(dict(request(), **{key: value}))
+
+    def test_one_click_selection(self):
+        e = dict(request(), VERSION="", SOURCE_SHA="", CI_RUN_ID="", GITHUB_ACTOR_ID="22598785")
+        props = dict(type="file", encoding="base64", content=base64.b64encode(f"mod_id={MOD}\nmod_version={VERSION}\n".encode()).decode())
+        run = dict(id=123, created_at="2026-12-02T00:00:00Z", head_sha=SHA, head_branch="main", event="push", path=".github/workflows/module-ci.yml")
+        listing = [dict(total_count=1, workflow_runs=[run])]
+        with patch.object(m,"verify_main_ci") as verify, patch.object(m,"require_new_version") as unique:
+            selected = m.select_stage(e, read=unittest.mock.Mock(side_effect=[dict(object=dict(sha=SHA)),props]), list_pages=unittest.mock.Mock(return_value=listing))
+            self.assertEqual(selected, dict(VERSION=VERSION,SOURCE_SHA=SHA,CI_RUN_ID="123"))
+            verify.assert_called_once()
+            unique.assert_called_once_with(REPO,"v"+VERSION)
+        for change in [dict(GITHUB_ACTOR="other"),dict(GITHUB_ACTOR_ID="1"),dict(GITHUB_TRIGGERING_ACTOR="other"),dict(RELEASE_ENABLED=""),dict(GITHUB_RUN_ATTEMPT="2"),dict(GITHUB_REF="refs/heads/feature"),dict(VERSION=VERSION),dict(BRIDGE_REQUEST="1")]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m.select_stage(dict(e,**change), read=unittest.mock.Mock(), list_pages=unittest.mock.Mock())
+        with self.assertRaises(ValueError):
+            m.select_stage(e, read=unittest.mock.Mock(return_value=dict(object=dict(sha="f"*40))), list_pages=unittest.mock.Mock())
+        for rows in [[],[dict(run,head_sha="f"*40)]]:
+            with self.assertRaises(ValueError):
+                m.select_stage(e,read=unittest.mock.Mock(side_effect=[dict(object=dict(sha=SHA)),props]),list_pages=unittest.mock.Mock(return_value=[dict(total_count=len(rows),workflow_runs=rows)]))
+        newest = dict(run,id=124,created_at="2026-12-02T00:01:00Z")
+        with patch.object(m,"verify_main_ci",side_effect=ValueError("newest run failed")) as verify,self.assertRaises(ValueError):
+            m.select_stage(e,read=unittest.mock.Mock(side_effect=[dict(object=dict(sha=SHA)),props]),list_pages=unittest.mock.Mock(return_value=[dict(total_count=2,workflow_runs=[run,newest])]))
+        self.assertEqual(verify.call_args.args[0]["CI_RUN_ID"],"124")
+
+    def test_explicit_dispatch_selection(self):
+        with patch.object(m,"verify_main_ci") as verify,patch.object(m,"require_new_version"):
+            selected=m.select_stage(request(),read=unittest.mock.Mock(),list_pages=unittest.mock.Mock())
+            self.assertEqual(selected,dict(VERSION=VERSION,SOURCE_SHA=SHA,CI_RUN_ID="123"))
+            verify.assert_called_once()
 
     def test_ci_gate(self):
         run = dict(head_sha=SHA, head_branch="main", event="push",
