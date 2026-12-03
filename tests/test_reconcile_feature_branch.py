@@ -96,6 +96,26 @@ class FeatureRepairTests(unittest.TestCase):
         self.event["comment"]["body"]="/feature-reconcile preview refresh "+"0"*40+" "+self.base
         with self.assertRaisesRegex(ValueError,"PR lease moved"):
             r.run(self.env,self.event,self.read,self.push,self.out)
+    def test_stale_pr_base_metadata_allows_live_target(self):
+        def read(path):
+            p=self.read(path)
+            if path=="/pulls/12":
+                p["base"]["sha"]=self.root
+            return p
+        self.event["comment"]["body"]="/feature-reconcile preview refresh "+self.remote+" "+self.base
+        result=r.run(self.env,self.event,read,self.push,self.out)
+        self.assertEqual(result["base"],self.base)
+        self.assertFalse(result["published"])
+        self.assertFalse(self.pushes)
+    def test_live_target_moved_despite_matching_pr_metadata(self):
+        def read(path):
+            if path=="/git/ref/heads/integration":
+                return {"object":{"sha":self.root}}
+            return self.read(path)
+        self.event["comment"]["body"]="/feature-reconcile preview refresh "+self.remote+" "+self.base
+        with self.assertRaisesRegex(ValueError,"remote lease moved"):
+            r.run(self.env,self.event,read,self.push,self.out)
+        self.assertFalse(self.pushes)
     def test_shared_or_foreign_head_refused(self):
         for branch,repo in [("main",self.repo),("feature/repair","other/pack")]:
             def read(path):
