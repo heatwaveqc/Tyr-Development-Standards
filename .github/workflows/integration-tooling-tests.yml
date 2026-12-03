@@ -7,6 +7,7 @@ on:
       - 'templates/integration-*'
       - '.github/workflows/integration-inventory.yml'
       - '.github/workflows/feature-reconciliation.yml'
+      - '.github/workflows/class-catalog.yml'
       - '.github/workflows/integration-tooling-tests.yml'
   push:
     branches: [main]
@@ -16,6 +17,7 @@ on:
       - 'templates/integration-*'
       - '.github/workflows/integration-inventory.yml'
       - '.github/workflows/feature-reconciliation.yml'
+      - '.github/workflows/class-catalog.yml'
       - '.github/workflows/integration-tooling-tests.yml'
 permissions:
   contents: read
@@ -44,3 +46,15 @@ jobs:
           actual="\n".join(line[10:] for line in embedded.splitlines())+"\n"
           assert actual == Path("scripts/integration_queue.py").read_text()
           PY
+  class-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: python3 -m unittest discover -s scripts -p 'test_class_catalog.py' -v
