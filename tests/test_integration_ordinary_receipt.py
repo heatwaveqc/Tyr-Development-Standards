@@ -147,6 +147,33 @@ class OrdinaryReceiptTests(unittest.TestCase):
             return value
         self.api.get=get
         self.blocked()
+    def test_dispatch_run_native_association_and_exact_log_marker(self):
+        self.row["branch"]="feature/test"
+        self.pr["head"]["ref"]="feature/test"
+        path=self.run_path.replace("event=pull_request","event=workflow_dispatch")
+        dispatch=dict(self.run,id=21,event="workflow_dispatch",head_branch="feature/test")
+        self.responses[path]={"total_count":1,"workflow_runs":[dispatch]}
+        self.responses["/actions/runs/21"]=dispatch
+        self.responses["/actions/runs/21/attempts/1/jobs?per_page=100"]=self.jobs
+        self.job["run_id"]=21
+        self.check["details_url"]=f"https://github.com/{m.REPO}/actions/runs/21/job/40"
+        self.log+=b"dispatch-pr=7\n"
+        def observe():
+            return m.observe(self.api,self.row,workflow_blob=self.blob,read_log=lambda jid:self.log,
+                             allow_dispatch=True)
+        self.assertEqual(observe()["run_id"],21)
+        self.log=self.log.replace(b"dispatch-pr=7",b"dispatch-pr=8")
+        with self.assertRaises(m.ReceiptStop):
+            observe()
+        self.log=self.log.replace(b"dispatch-pr=8",b"dispatch-pr=7")
+        dispatch["head_branch"]="feature/other"
+        with self.assertRaises(m.ReceiptStop):
+            observe()
+        dispatch["head_branch"]="feature/test"
+        dispatch["conclusion"]="failure"
+        with self.assertRaises(m.ReceiptStop):
+            observe()
+
     def test_reducer_receipt_binding_and_legacy_contract(self):
         receipt=self.observe()
         snap={"repository":m.REPO,"target":"main","pr":7,"head":self.head,

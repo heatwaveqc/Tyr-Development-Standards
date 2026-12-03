@@ -276,6 +276,8 @@ def derived_row(api,policy,cfg,clean,record):
         proof.verify_derived(store,p,head,cfg["allowed_paths"],queued)
     if record["observed"] is not None:
         require(record["observed"]["head"]==head,"derived feature head moved")
+    require(target(api)==p["base"] and pr_state(api,binding,head)==pr,
+            "derived PR or target changed during proof")
     candidate=proof.sha(pr["merge_commit_sha"])
     c=api.get("/git/commits/"+candidate)
     require(pr.get("mergeable") is True and c["sha"]==candidate
@@ -373,7 +375,10 @@ def cycle(api,policy,cfg,clean,read_log,*,qa,run_id,run_attempt,writer,trust,clo
             trust()
             require(derived_row(api,policy,cfg,clean,record)==row and
                     check_authority(api,binding,cfg,clock)==a,"advance changed before dispatch")
-            writer.dispatch_ci(row["branch"],snapshot)
+            # Native PR CI can appear while recording dispatch intent. Do
+            # not dispatch another run if one is now visible.
+            if not ordinary.run_inventory(api,snap,wid,allow_dispatch=True):
+                writer.dispatch_ci(row["branch"],snapshot)
         except (ValueError,KeyError,TypeError,OSError,RuntimeError):
             return {"state":"hold","reason":"fresh CI dispatch unresolved","retry_allowed":False}
         return {"state":"awaiting-fresh-ci","retry_allowed":False}

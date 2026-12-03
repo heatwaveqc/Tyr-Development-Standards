@@ -378,6 +378,12 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
             append(writer,api,cfg,{"kind":"after","key":before["key"],"state":"integrated","result":result})
         return {"state":"reconciled" if result["state"]=="integrated" else "hold",
                 "result":result,"retry_allowed":False}
+    # Disabling advancement does not erase an unresolved existing attempt.
+    ar,_=advancement.records(api,cfg,sys.modules[__name__])
+    active_advance=any(v["stop"] is None and v["before"]["authorization"]["review_id"] not in consumed
+                       for v in ar.values())
+    if active_advance and not cfg.get("allow_clean_advance",False):
+        return {"state":"hold","reason":"unresolved advancement; configuration disabled"}
     if cfg.get("allow_clean_advance",False):
         advanced=advancement.cycle(api,policy,cfg,sys.modules[__name__],read_log,qa=qa,
                                    run_id=run_id,run_attempt=run_attempt,writer=writer,trust=trust,
@@ -469,7 +475,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 class NativeWriter:
-    """Only the two repository-local native operations, no retry or ref API."""
+    """Bounded repository-local native PR/CI/ledger operations, no ref API."""
     def __init__(self,api):
         require(api.root=="https://api.github.com/repos/"+REPO,"writer repository mismatch")
         self.api=api

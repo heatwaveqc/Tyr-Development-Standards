@@ -73,5 +73,6 @@
       null,
       123456
     ]
-  }
+  },
+  "allow_clean_advance": false
 }
