@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Read-only Standards ordinary PR CI receipt and native check association.
+
+A receipt is evidence, not authorization, protection or atomic base enforcement.
+No candidate artifact is trusted and no artifact ID is fabricated.
+"""
+import re
+from urllib.parse import quote
+from ordinary_pr_evidence import checkout_matches, MAX_LOG
+
+REPO = "heatwaveqc/Tyr-Development-Standards"
+WORKFLOW = "standards-gate.yml"
+PATH = ".github/workflows/" + WORKFLOW
+CONTEXT = "standards-required"
+APP_ID = 15368
+SHA = re.compile(r"[0-9a-f]{40}")
+CORE_STEPS = (
+    "Checkout exact GitHub candidate",
+    "Verify exact checkout and identify Library changes",
+    "Set up Python",
+    "Set up Java",
+    "Integration and lifecycle regression suites",
+    "Shared tooling, provisioning, release and catalog regression suites",
+    "Verify embedded reusable source matches canonical script",
+    "Compile Python tooling",
+)
+LIBRARY_STEPS = ("Set up Gradle for changed legacy Library paths",
+                 "Compile and test changed legacy Library")
+FINAL_STEP = "Confirm applicable validation completed"
+RECEIPT_FIELDS = {"kind", "run_id", "run_attempt", "job_id", "check_run_id",
+                  "check_suite_id", "workflow_id", "workflow_blob", "context", "app_id",
+                  "head", "base", "candidate", "tree"}
+
+class ReceiptStop(ValueError):
+    pass
+
+def require(ok, reason):
+    if not ok:
+        raise ReceiptStop(reason)
+
+def positive(n):
+    return type(n) is int and n > 0
+
+def sha(value):
+    require(isinstance(value, str) and SHA.fullmatch(value), "invalid CI object SHA")
+    return value
+
+def validate_receipt(receipt, snapshot):
+    """Validate persisted identity and exact snapshot binding, not live evidence."""
+    require(isinstance(receipt, dict) and set(receipt) == RECEIPT_FIELDS
+            and receipt["kind"] == "ordinary-pr"
+            and snapshot["repository"] == REPO and snapshot["target"] == "main"
+            and receipt["context"] == CONTEXT and receipt["app_id"] == APP_ID,
+            "invalid ordinary receipt profile")
+    require(all(positive(receipt[k]) for k in ("run_id", "run_attempt", "job_id",
+                        "check_run_id", "check_suite_id", "workflow_id", "app_id"))
+            and receipt["job_id"] == receipt["check_run_id"], "invalid native CI identity")
+    sha(receipt["workflow_blob"])
+    for k in ("head", "base", "candidate", "tree"):
+        require(sha(receipt[k]) == snapshot[k], "ordinary receipt snapshot mismatch")
+    return receipt
+
+def live(api, row):
+    n = row["pr"]
+    require(positive(n) and row["target"] == "main", "unsupported ordinary CI target")
+    pr = api.get("/pulls/" + str(n))
+    require(pr.get("number") == n and pr.get("state") == "open" and pr.get("draft") is False
+            and pr.get("mergeable") is True and pr["base"]["ref"] == "main"
+            and all((pr[k].get("repo") or {}).get("full_name") == REPO for k in ("base","head"))
+            and pr["head"]["sha"] == row["head"], "ordinary CI PR scope moved")
+    base = sha(api.get("/git/ref/heads/main")["object"]["sha"])
+    candidate = sha(pr["merge_commit_sha"])
+    commit = api.get("/git/commits/" + candidate)
+    require(commit.get("sha") == candidate and
+            [p["sha"] for p in commit["parents"]] == [base, sha(row["head"])],
+            "ordinary CI candidate parents moved")
+    tree = sha(commit["tree"]["sha"])
+    require(row["candidate"] == {"base": base, "sha": candidate, "tree": tree}
+            or all(row["candidate"].get(k) == v for k,v in
+                   {"base":base,"sha":candidate,"tree":tree}.items()),
+            "ordinary CI candidate changed")
+    files = list(api.pages("/pulls/" + str(n) + "/files"))
+    paths = sorted({f[k] for f in files for k in ("filename","previous_filename") if f.get(k)})
+    require(0 < len(files) < 3000 and len(files) == pr["changed_files"]
+            and paths == row["paths"] and not row.get("paths_incomplete")
+            and PATH not in paths, "ordinary CI scope or workflow changed")
+    return {"repository": REPO, "target": "main", "pr": n, "head": row["head"],
+            "base": base, "candidate": candidate, "tree": tree, "paths": paths}
+
+def workflow(api, snap, blob):
+    info = api.get("/actions/workflows/" + WORKFLOW)
+    require(positive(info.get("id")) and info.get("path") == PATH
+            and info.get("state") == "active", "ordinary CI workflow unknown")
+    for ref in (snap["base"], snap["head"], snap["candidate"]):
+        require(api.get("/contents/" + PATH + "?ref=" + ref).get("sha") == blob,
+                "ordinary CI workflow is not the reviewed revision")
+    return info["id"]
+
+def latest_run(api, snap, wid):
+    path = "/actions/workflows/" + WORKFLOW + "/runs?event=pull_request&head_sha=" + snap["head"]
+    data = api.get(path + "&per_page=100")
+    rows = data["workflow_runs"]
+    require(isinstance(rows, list) and 0 < len(rows) < 100
+            and type(data.get("total_count")) is int and data["total_count"] == len(rows)
+            and all(positive(r.get("id")) for r in rows)
+            and len({r["id"] for r in rows}) == len(rows),
+            "ordinary CI run inventory incomplete")
+    # The endpoint is scoped; an unexpected run is evidence of uncertainty.
+    for r in rows:
+        require(r.get("workflow_id") == wid and r.get("path", "").split("@")[0] == PATH
+                and r.get("event") == "pull_request" and r.get("head_sha") == snap["head"]
+                and all((r.get(k) or {}).get("full_name") == REPO
+                        for k in ("repository", "head_repository")),
+                "ordinary CI run scope mismatch")
+    newest = max(rows, key=lambda r:r["id"])
+    run = api.get("/actions/runs/" + str(newest["id"]))
+    keys = ("id","workflow_id","path","event","head_sha","status","conclusion",
+            "run_attempt","check_suite_id")
+    require(all(run.get(k) == newest.get(k) for k in keys)
+            and all((run.get(k) or {}).get("full_name") == REPO for k in ("repository","head_repository"))
+            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and positive(run.get("run_attempt")) and positive(run.get("check_suite_id")),
+            "latest ordinary CI run pending, failed or changed")
+    # GitHub may return an empty pull_requests array on a real PR run.
+    # When populated, require it to identify this exact PR and parents.
+    prs = run.get("pull_requests")
+    require(isinstance(prs,list) and (not prs or
+            (len(prs)==1 and prs[0].get("number")==snap["pr"] and
+             prs[0]["head"]["sha"]==snap["head"] and prs[0]["base"]["sha"]==snap["base"])),
+            "ordinary CI run PR identity mismatch")
+    return {k:run[k] for k in keys}
+
+def job(api, snap, run):
+    rid, attempt = run["id"], run["run_attempt"]
+    result = api.get(f"/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100")
+    jobs = result["jobs"]
+    require(result.get("total_count") == 1 and len(jobs)==1, "ordinary CI job inventory mismatch")
+    j = jobs[0]
+    jid = j.get("id")
+    require(positive(jid) and j.get("run_id")==rid and j.get("run_attempt")==attempt
+            and j.get("head_sha")==snap["head"] and j.get("name")==CONTEXT
+            and j.get("status")=="completed" and j.get("conclusion")=="success"
+            and j.get("check_run_url")==api.root+"/check-runs/"+str(jid),
+            "ordinary CI job identity or result mismatch")
+    steps = j.get("steps")
+    require(isinstance(steps,list) and all(isinstance(s,dict) and positive(s.get("number"))
+                    and isinstance(s.get("name"),str) for s in steps)
+            and len({s["number"] for s in steps})==len(steps)
+            and len({s["name"] for s in steps})==len(steps), "ordinary CI steps ambiguous")
+    names = {s["name"]:s for s in steps}
+    expected = (*CORE_STEPS,*LIBRARY_STEPS,FINAL_STEP)
+    require(all(name in names for name in expected)
+            and [names[n]["number"] for n in expected]==sorted(names[n]["number"] for n in expected),
+            "ordinary CI steps missing or reordered")
+    changed = any(p.startswith("libraries/tyr-library/") or p=="libraries/tyr-library"
+                  or p==".github/workflows/tyr-library.yml" for p in snap["paths"])
+    for name in expected:
+        want = "skipped" if name in LIBRARY_STEPS and not changed else "success"
+        require(names[name].get("status")=="completed" and names[name].get("conclusion")==want,
+                "ordinary CI applicable step not completed successfully")
+    require(all(s.get("status")=="completed" and
+                s.get("conclusion") in ({"skipped"} if s["name"] in LIBRARY_STEPS and not changed
+                                        else {"success"}) for s in steps),
+            "ordinary CI unexpected unsuccessful step")
+    return jid
+
+def check(api,snap,run,jid):
+    rows = list(api.pages("/commits/"+snap["head"]+"/check-runs?filter=all","check_runs"))
+    require(len(rows)<=1000 and all(positive(r.get("id")) for r in rows)
+            and len({r["id"] for r in rows})==len(rows),"ordinary check inventory ambiguous")
+    matches=[r for r in rows if r.get("name")==CONTEXT and (r.get("app") or {}).get("id")==APP_ID]
+    require(bool(matches),"native required check missing")
+    c=max(matches,key=lambda r:r["id"])
+    require(c["id"]==jid and c.get("head_sha")==snap["head"]
+            and (c.get("check_suite") or {}).get("id")==run["check_suite_id"]
+            and c.get("details_url")==f"https://github.com/{REPO}/actions/runs/{run['id']}/job/{jid}"
+            and c.get("status")=="completed" and c.get("conclusion")=="success",
+            "native required check does not match newest exact CI job")
+    return c["id"]
+
+def log_proof(raw,snap):
+    # Reuse the established checkout parser, then corroborate the trusted
+    # gate's own pre-test identity line. Neither logs nor job success alone
+    # establish the checked object.
+    require(isinstance(raw,bytes) and len(raw)<=MAX_LOG and
+            checkout_matches(raw,snap["candidate"],snap["base"],snap["head"]),
+            "ordinary CI exact checkout log unavailable")
+    identity = f"candidate={snap['candidate']} base={snap['base']} head={snap['head']} tree={snap['tree']}"
+    lines=raw.decode("utf-8",errors="replace").splitlines()
+    markers=[re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z\s+","",line).strip()
+             for line in lines]
+    found=[line for line in markers if line.startswith("candidate=")]
+    require(found==[identity],"ordinary CI exact pre-test candidate identity missing or ambiguous")
+
+def observe(api,row,*,workflow_blob,read_log):
+    """Acquire one native-job receipt using reviewed config and GET-only APIs.
+
+    read_log(job_id) must fetch actual native Actions job logs with the
+    trusted controller's repository-scoped read permission, not a PR artifact.
+    """
+    require(api.root=="https://api.github.com/repos/"+REPO and callable(read_log),
+            "ordinary receipt API scope invalid")
+    blob=sha(workflow_blob)
+    snap=live(api,row)
+    wid=workflow(api,snap,blob)
+    run=latest_run(api,snap,wid)
+    jid=job(api,snap,run)
+    cid=check(api,snap,run,jid)
+    log_proof(read_log(jid),snap)
+    require(live(api,row)==snap and workflow(api,snap,blob)==wid
+            and latest_run(api,snap,wid)==run and job(api,snap,run)==jid
+            and check(api,snap,run,jid)==cid,"ordinary CI evidence changed during observation")
+    receipt={"kind":"ordinary-pr","run_id":run["id"],"run_attempt":run["run_attempt"],
+             "job_id":jid,"check_run_id":cid,"check_suite_id":run["check_suite_id"],
+             "workflow_id":wid,"workflow_blob":blob,"context":CONTEXT,"app_id":APP_ID,
+             **{k:snap[k] for k in ("head","base","candidate","tree")}}
+    return validate_receipt(receipt,snap)

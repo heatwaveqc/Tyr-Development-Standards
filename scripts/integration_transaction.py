@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timezone
 
 import integration_control_grant as control_grant
+import integration_ordinary_receipt as ordinary_receipt
 
 MARKER = "tyr-integration-transaction:v1 "
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -66,8 +67,11 @@ def reservation(auth, snapshot, receipt, acceptance, qa):
     require(auth["binding"] == snapshot and ident(auth["review_id"])
             and ident(auth["integrator_id"]), "authorization/snapshot mismatch")
     stamp(auth["expires"])
-    exact_fields(receipt, ("run_id", "run_attempt", "artifact_id"))
-    require(all(ident(n) for n in receipt.values()), "invalid receipt identity")
+    if isinstance(receipt, dict) and receipt.get("kind") == "ordinary-pr":
+        ordinary_receipt.validate_receipt(receipt, snapshot)
+    else:
+        exact_fields(receipt, ("run_id", "run_attempt", "artifact_id"))
+        require(all(ident(n) for n in receipt.values()), "invalid receipt identity")
     require(isinstance(acceptance, str) and re.fullmatch(r"#[1-9]\d*", acceptance),
             "canonical acceptance issue required")
     require(isinstance(qa, list) and len(qa) <= 50 and
