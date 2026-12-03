@@ -96,26 +96,35 @@ def workflow(api, snap, blob):
                 "ordinary CI workflow is not the reviewed revision")
     return info["id"]
 
-def latest_run(api, snap, wid):
-    path = "/actions/workflows/" + WORKFLOW + "/runs?event=pull_request&head_sha=" + snap["head"]
-    data = api.get(path + "&per_page=100")
-    rows = data["workflow_runs"]
-    require(isinstance(rows, list) and 0 < len(rows) < 100
-            and type(data.get("total_count")) is int and data["total_count"] == len(rows)
-            and all(positive(r.get("id")) for r in rows)
-            and len({r["id"] for r in rows}) == len(rows),
-            "ordinary CI run inventory incomplete")
-    # The endpoint is scoped; an unexpected run is evidence of uncertainty.
-    for r in rows:
-        require(r.get("workflow_id") == wid and r.get("path", "").split("@")[0] == PATH
-                and r.get("event") == "pull_request" and r.get("head_sha") == snap["head"]
-                and all((r.get(k) or {}).get("full_name") == REPO
-                        for k in ("repository", "head_repository")),
-                "ordinary CI run scope mismatch")
+def run_inventory(api,snap,wid,*,allow_dispatch=False):
+    rows=[]
+    for event in (("pull_request","workflow_dispatch") if allow_dispatch else ("pull_request",)):
+        path="/actions/workflows/"+WORKFLOW+"/runs?event="+event+"&head_sha="+snap["head"]
+        data=api.get(path+"&per_page=100")
+        batch=data["workflow_runs"]
+        require(isinstance(batch,list) and len(batch)<100
+                and type(data.get("total_count")) is int and data["total_count"]==len(batch)
+                and all(positive(r.get("id")) for r in batch),
+                "ordinary CI run inventory incomplete")
+        for r in batch:
+            require(r.get("workflow_id")==wid and r.get("path","").split("@")[0]==PATH
+                    and r.get("event")==event and r.get("head_sha")==snap["head"]
+                    and all((r.get(k) or {}).get("full_name")==REPO for k in ("repository","head_repository"))
+                    and (event!="workflow_dispatch" or r.get("head_branch")==snap.get("branch")),
+                    "ordinary CI run scope mismatch")
+        rows.extend(batch)
+    require(len({r["id"] for r in rows})==len(rows),"ambiguous native CI inventory")
+    return rows
+
+def latest_run(api,snap,wid,*,allow_dispatch=False):
+    rows=run_inventory(api,snap,wid,allow_dispatch=allow_dispatch)
+    require(bool(rows),"no fresh ordinary CI run")
     newest = max(rows, key=lambda r:r["id"])
     run = api.get("/actions/runs/" + str(newest["id"]))
     keys = ("id","workflow_id","path","event","head_sha","status","conclusion",
             "run_attempt","check_suite_id")
+    if newest["event"]=="workflow_dispatch":
+        keys+=("head_branch",)
     require(all(run.get(k) == newest.get(k) for k in keys)
             and all((run.get(k) or {}).get("full_name") == REPO for k in ("repository","head_repository"))
             and run.get("status") == "completed" and run.get("conclusion") == "success"
@@ -178,7 +187,7 @@ def check(api,snap,run,jid):
             "native required check does not match newest exact CI job")
     return c["id"]
 
-def log_proof(raw,snap):
+def log_proof(raw,snap,*,dispatch=False):
     # Reuse the established checkout parser, then corroborate the trusted
     # gate's own pre-test identity line. Neither logs nor job success alone
     # establish the checked object.
@@ -191,8 +200,11 @@ def log_proof(raw,snap):
              for line in lines]
     found=[line for line in markers if line.startswith("candidate=")]
     require(found==[identity],"ordinary CI exact pre-test candidate identity missing or ambiguous")
+    if dispatch:
+        require([line for line in markers if line.startswith("dispatch-pr=")]==[f"dispatch-pr={snap['pr']}"],
+                "dispatch PR identity missing or ambiguous")
 
-def observe(api,row,*,workflow_blob,read_log):
+def observe(api,row,*,workflow_blob,read_log,allow_dispatch=False):
     """Acquire one native-job receipt using reviewed config and GET-only APIs.
 
     read_log(job_id) must fetch actual native Actions job logs with the
@@ -202,13 +214,19 @@ def observe(api,row,*,workflow_blob,read_log):
             "ordinary receipt API scope invalid")
     blob=sha(workflow_blob)
     snap=live(api,row)
+    if allow_dispatch:
+        require(isinstance(row.get("branch"),str) and api.get("/pulls/"+str(row["pr"]))["head"]["ref"]==row["branch"],
+                "dispatch feature branch changed")
+        snap["branch"]=row["branch"]
     wid=workflow(api,snap,blob)
-    run=latest_run(api,snap,wid)
+    run=latest_run(api,snap,wid,allow_dispatch=allow_dispatch)
     jid=job(api,snap,run)
     cid=check(api,snap,run,jid)
-    log_proof(read_log(jid),snap)
-    require(live(api,row)==snap and workflow(api,snap,blob)==wid
-            and latest_run(api,snap,wid)==run and job(api,snap,run)==jid
+    log_proof(read_log(jid),snap,dispatch=run["event"]=="workflow_dispatch")
+    require(live(api,row)=={k:v for k,v in snap.items() if k!="branch"}
+            and (not allow_dispatch or api.get("/pulls/"+str(row["pr"]))["head"]["ref"]==snap["branch"])
+            and workflow(api,snap,blob)==wid
+            and latest_run(api,snap,wid,allow_dispatch=allow_dispatch)==run and job(api,snap,run)==jid
             and check(api,snap,run,jid)==cid,"ordinary CI evidence changed during observation")
     receipt={"kind":"ordinary-pr","run_id":run["id"],"run_attempt":run["run_attempt"],
              "job_id":jid,"check_run_id":cid,"check_suite_id":run["check_suite_id"],

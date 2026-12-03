@@ -21,6 +21,8 @@ import integration_native_result as native
 import integration_ordinary_receipt as ordinary
 import integration_policy
 import integration_queue as queue
+import integration_advance_controller as advancement
+import sys
 
 MARKER = "tyr-native-integration:v1 "
 REPO = ordinary.REPO
@@ -86,7 +88,8 @@ def validate_config(cfg, policy):
     fields = {"schema","mode","repository","target","tooling_sha","caller",
               "candidate_workflow_blob","allowed_paths","integrator_ids","authorization",
               "baseline","ledger"}
-    require(isinstance(cfg,dict) and set(cfg)==fields and type(cfg["schema"]) is int
+    require(isinstance(cfg,dict) and fields <= set(cfg) <= fields | {"allow_clean_advance"} and type(cfg.get("allow_clean_advance",False)) is bool
+            and type(cfg["schema"]) is int
             and cfg["schema"]==1 and cfg["mode"] in ("shadow","native")
             and cfg["repository"]==policy["repository"]==REPO
             and cfg["target"]==policy["default_branch"]==TARGET
@@ -206,9 +209,10 @@ def baseline_changes(api,head,base):
         result.update(paths(detail["files"]))
     return sorted(result),ancestor
 
-def eligible(api,row,policy,cfg):
+def eligible(api,row,policy,cfg,handoff_check=None):
     existing.validate_paths(row,cfg["allowed_paths"])
-    pr=existing.live_candidate(api,row,policy)
+    pr=(existing.live_candidate(api,row,policy,handoff_check) if handoff_check is not None
+        else existing.live_candidate(api,row,policy))
     own=pr_paths(api,pr)
     require(own==row["paths"], "reviewed path set changed")
     pulls=list(api.pages("/pulls?state=open&sort=created&direction=asc"))
@@ -237,24 +241,27 @@ def eligible(api,row,policy,cfg):
             "native mergeability requires attention")
     return pr
 
-def evaluate(api,row,policy,cfg,read_log,clock=utc):
+def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_check=None,allow_dispatch=False):
     result={"pr":row["pr"],"state":"blocked"}
     try:
         require(row.get("candidate") and row.get("handoff"),"missing current candidate/handoff")
-        pr=eligible(api,row,policy,cfg)
+        pr=eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg)
         snapshot=existing.binding(REPO,row,existing.digest({"integration":policy,"executor":cfg}))
         result["snapshot"]=snapshot
-        auth=existing.authorization(api,pr,snapshot,cfg,clock())
+        expected=grant_binding if grant_binding is not None else snapshot
+        auth=existing.authorization(api,pr,expected,cfg,clock())
         protection=baseline(api,cfg)
-        receipt=ordinary.observe(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log)
+        receipt=ordinary.observe(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log,
+                                 **({"allow_dispatch":True} if allow_dispatch else {}))
         # Required native head check is bound by the ordinary receipt. Failed
         # or pending extra head checks are exceptions, not auto-repair tasks.
         checks=queue.latest_checks(list(api.pages("/commits/"+row["head"]+"/check-runs?filter=all","check_runs")))
         require(bool(checks) and all(c["status"]=="completed" and c["conclusion"] in
                                     ("success","neutral","skipped") for c in checks),
                 "other head CI pending or failed")
-        require(eligible(api,row,policy,cfg) and baseline(api,cfg)==protection
-                and existing.authorization(api,pr,snapshot,cfg,clock())==auth,
+        require((eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg))
+                and baseline(api,cfg)==protection
+                and existing.authorization(api,pr,expected,cfg,clock())==auth,
                 "candidate, baseline or authorization changed")
         result.update(state="shadow-pass",authorization=auth,receipt=receipt,baseline=protection)
     except (ValueError,KeyError,TypeError,AttributeError,RuntimeError,OSError,subprocess.TimeoutExpired) as exc:
@@ -309,10 +316,12 @@ def records(api,cfg):
         if (comment.get("user") or {}).get("id")!=cfg["ledger"]["writer_id"]:
             continue
         e=parse_event(comment,cfg,api)
+        if e.get("kind") in advancement.KINDS:
+            continue
         k=e["key"]
         require(isinstance(k,str) and re.fullmatch(r"[0-9a-f]{64}",k),"invalid attempt key")
         if e["kind"]=="before":
-            require(set(e)=={"kind","key","grant_id","snapshot","receipt","run_id","run_attempt","qa","authorization","acceptance"}
+            require(set(e)-{"advance_key"}=={"kind","key","grant_id","snapshot","receipt","run_id","run_attempt","qa","authorization","acceptance"}
                     and ident(e["grant_id"]) and ident(e["run_id"]) and ident(e["run_attempt"])
                     and k==existing.digest({"grant_id":e["grant_id"],"snapshot":e["snapshot"]})
                     and k not in attempts and e["grant_id"] not in consumed
@@ -322,10 +331,14 @@ def records(api,cfg):
             native.check_snapshot(e["snapshot"],REPO,TARGET)
             ordinary.validate_receipt(e["receipt"],e["snapshot"])
             require(e["authorization"]["review_id"]==e["grant_id"]
-                    and e["authorization"]["binding"]==e["snapshot"]
                     and isinstance(e["acceptance"],str) and re.fullmatch(r"#[1-9]\d*",e["acceptance"]),
                     "attempt grant or acceptance mismatch")
             grants.validate_record(e["authorization"])
+            if "advance_key" in e:
+                ar=advancement.records(api,cfg,sys.modules[__name__])[0]
+                advancement.verify_merge_link(ar[e["advance_key"]],e["snapshot"],e["authorization"])
+            else:
+                require(e["authorization"]["binding"]==e["snapshot"],"exact grant binding changed")
             consumed.add(e["grant_id"])
             attempts[k]={"before":e,"after":None}
         else:
@@ -365,6 +378,18 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
             append(writer,api,cfg,{"kind":"after","key":before["key"],"state":"integrated","result":result})
         return {"state":"reconciled" if result["state"]=="integrated" else "hold",
                 "result":result,"retry_allowed":False}
+    # Disabling advancement does not erase an unresolved existing attempt.
+    ar,_=advancement.records(api,cfg,sys.modules[__name__])
+    active_advance=any(v["stop"] is None and v["before"]["authorization"]["review_id"] not in consumed
+                       for v in ar.values())
+    if active_advance and not cfg.get("allow_clean_advance",False):
+        return {"state":"hold","reason":"unresolved advancement; configuration disabled"}
+    if cfg.get("allow_clean_advance",False):
+        advanced=advancement.cycle(api,policy,cfg,sys.modules[__name__],read_log,qa=qa,
+                                   run_id=run_id,run_attempt=run_attempt,writer=writer,trust=trust,
+                                   clock=clock,attempts=attempts,consumed=consumed)
+        if advanced is not None:
+            return advanced
     inventory=queue.inventory(api,[TARGET])
     outcomes=[]
     for row in inventory["rows"]:
@@ -386,57 +411,71 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
             continue
         if not enabled:
             continue
-        trust()
-        # Re-read all evidence and the existing attempt inventory before
-        # recording intent. No subsequent run blindly replays this record.
-        if evaluate(api,row,policy,cfg,read_log,clock)!=result or records(api,cfg)!=(attempts,consumed):
-            return {"state":"hold","reason":"changed evidence before checkpoint"}
-        snapshot=result["snapshot"]
-        key=existing.digest({"grant_id":auth["review_id"],"snapshot":snapshot})
-        before={"kind":"before","key":key,"grant_id":auth["review_id"],"snapshot":snapshot,
-                "receipt":result["receipt"],"run_id":run_id,"run_attempt":run_attempt,"qa":obligations,
-                "authorization":auth,"acceptance":issue}
-        append(writer,api,cfg,before)
-        try:
-            trust()
-            require(evaluate(api,row,policy,cfg,read_log,clock)==result,"evidence moved")
-            current,used=records(api,cfg)
-            require(current.get(key)=={"before":before,"after":None} and
-                    len([x for x in current.values() if x["after"] is None])==1
-                    and auth["review_id"] in used,"attempt checkpoint changed")
-            # Last live identity and grant recheck, immediately before native
-            # submission. Owner accepts residual check-to-merge race.
+        def recheck():
+            return evaluate(api,row,policy,cfg,read_log,clock)
+        def last():
             pr=existing.live_candidate(api,row,policy)
-            require(existing.authorization(api,pr,snapshot,cfg,clock())==auth,"grant revoked")
-        except (ValueError,KeyError,TypeError,RuntimeError,OSError):
-            append(writer,api,cfg,{"kind":"after","key":key,"state":"not-submitted",
-                                   "result":{"reason":"last evidence recheck failed"}})
-            return {"state":"hold","reason":"last evidence recheck failed"}
-        try:
-            response=writer.merge(row["pr"],row["head"])
-        except HTTPError as exc:
-            if exc.code in (405,409,422):
-                result=native.acquire(api,snapshot,repository=REPO,target=TARGET)
-                if result["state"]=="open-unresolved":
-                    append(writer,api,cfg,{"kind":"after","key":key,"state":"rejected","result":result})
-                    return {"state":"rejected","result":result,"retry_allowed":False}
-            return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
-        except (ValueError,RuntimeError,OSError):
-            return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
-        result=native.acquire(api,snapshot,repository=REPO,target=TARGET)
-        if (response.get("merged") is True and result["state"]=="integrated"
-                and response.get("sha")==result["merge_commit"]):
-            append(writer,api,cfg,{"kind":"after","key":key,"state":"integrated","result":result})
-            return {"state":"integrated","result":result,"retry_allowed":False}
-        return {"state":"hold","result":result,"retry_allowed":False}
+            require(existing.authorization(api,pr,result["snapshot"],cfg,clock())==auth,"grant revoked")
+        return submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
+                      writer,trust,attempts,consumed,recheck,last)
     return {"state":"shadow" if not enabled else "idle","results":outcomes}
+
+def submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
+           writer,trust,attempts,consumed,recheck,last,*,advance_key=None):
+    """Shared exact-current/derived native merge submission and readback."""
+    trust()
+    # Re-read all evidence and the existing attempt inventory before
+    # recording intent. No subsequent run blindly replays this record.
+    auth=result["authorization"]
+    issue=row["handoff"]["acceptance"]
+    if recheck()!=result or records(api,cfg)!=(attempts,consumed):
+        return {"state":"hold","reason":"changed evidence before checkpoint"}
+    snapshot=result["snapshot"]
+    key=existing.digest({"grant_id":auth["review_id"],"snapshot":snapshot})
+    before={"kind":"before","key":key,"grant_id":auth["review_id"],"snapshot":snapshot,
+            "receipt":result["receipt"],"run_id":run_id,"run_attempt":run_attempt,"qa":obligations,
+            "authorization":auth,"acceptance":issue}
+    if advance_key is not None:
+        before["advance_key"]=advance_key
+    append(writer,api,cfg,before)
+    try:
+        trust()
+        require(recheck()==result,"evidence moved")
+        current,used=records(api,cfg)
+        require(current.get(key)=={"before":before,"after":None} and
+                len([x for x in current.values() if x["after"] is None])==1
+                and auth["review_id"] in used,"attempt checkpoint changed")
+        # Last live identity and grant recheck, immediately before native
+        # submission. Owner accepts residual check-to-merge race.
+        last()
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError):
+        append(writer,api,cfg,{"kind":"after","key":key,"state":"not-submitted",
+                               "result":{"reason":"last evidence recheck failed"}})
+        return {"state":"hold","reason":"last evidence recheck failed"}
+    try:
+        response=writer.merge(row["pr"],row["head"])
+    except HTTPError as exc:
+        if exc.code in (405,409,422):
+            result=native.acquire(api,snapshot,repository=REPO,target=TARGET)
+            if result["state"]=="open-unresolved":
+                append(writer,api,cfg,{"kind":"after","key":key,"state":"rejected","result":result})
+                return {"state":"rejected","result":result,"retry_allowed":False}
+        return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
+    except (ValueError,RuntimeError,OSError):
+        return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
+    result=native.acquire(api,snapshot,repository=REPO,target=TARGET)
+    if (response.get("merged") is True and result["state"]=="integrated"
+            and response.get("sha")==result["merge_commit"]):
+        append(writer,api,cfg,{"kind":"after","key":key,"state":"integrated","result":result})
+        return {"state":"integrated","result":result,"retry_allowed":False}
+    return {"state":"hold","result":result,"retry_allowed":False}
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
 
 class NativeWriter:
-    """Only the two repository-local native operations, no retry or ref API."""
+    """Bounded repository-local native PR/CI/ledger operations, no ref API."""
     def __init__(self,api):
         require(api.root=="https://api.github.com/repos/"+REPO,"writer repository mismatch")
         self.api=api
@@ -446,10 +485,22 @@ class NativeWriter:
         req=Request(self.api.root+path,headers=headers,
                     data=json.dumps(payload).encode(),method=method)
         with self.opener.open(req,timeout=30) as response:
-            return json.load(response)
+            data=response.read()
+            return json.loads(data) if data else {}
     def record(self,issue,body):
         require(ident(issue) and body.startswith(MARKER),"invalid record request")
         return self.request("/issues/"+str(issue)+"/comments","POST",{"body":body})
+    def update_feature(self,pr,head):
+        require(ident(pr),"invalid feature PR")
+        return self.request("/pulls/"+str(pr)+"/update-branch","PUT",
+                            {"expected_head_sha":ordinary.sha(head)})
+    def dispatch_ci(self,branch,snapshot):
+        native.check_snapshot(snapshot,REPO,TARGET)
+        require(re.fullmatch(r"(?:feature|fix)/[A-Za-z0-9][A-Za-z0-9._/-]{0,149}",branch),
+                "invalid isolated feature ref")
+        return self.request("/actions/workflows/"+ordinary.WORKFLOW+"/dispatches","POST",
+                            {"ref":branch,"inputs":{"pr":str(snapshot["pr"]),**{
+                                k:snapshot[k] for k in ("head","base","candidate","tree")}}})
     def merge(self,pr,head):
         require(ident(pr),"invalid native PR")
         return self.request("/pulls/"+str(pr)+"/merge","PUT",
@@ -469,7 +520,7 @@ def trusted(api,cfg,env,event):
     if kind=="workflow_run":
         run=event.get("workflow_run",{})
         require(event.get("action")=="completed" and run.get("status")=="completed"
-                and run.get("event")=="pull_request" and run.get("path","").split("@")[0]==ordinary.PATH
+                and run.get("event") in ("pull_request","workflow_dispatch") and run.get("path","").split("@")[0]==ordinary.PATH
                 and (run.get("head_repository") or {}).get("full_name")==REPO,
                 "untrusted ordinary CI completion event")
 
