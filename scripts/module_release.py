@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Trusted release preparation and verification for Tyr-owned module repositories."""
+import base64
 import datetime as dt
 import hashlib
 import json
@@ -53,6 +54,7 @@ def identity(e):
 def stage_request(e):
     repo, mod = identity(e)
     require(e["MODE"] == "stage", "Stage mode required")
+    require(e.get("GITHUB_RUN_ATTEMPT") == "1", "Fresh stage dispatch required")
     require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e["GITHUB_REF"] == "refs/heads/main", "Owner dispatch on main required")
     if e.get("BRIDGE_REQUEST"):
         from module_dispatch import verify_bridge_request
@@ -65,6 +67,44 @@ def stage_request(e):
     require(re.fullmatch(r"[1-9][0-9]*", e["CI_RUN_ID"]), "Exact main CI run ID required")
     require(SHA.fullmatch(e["CI_PIN"]), "Immutable CI pin required")
     return repo, mod
+
+def select_stage(e, read=api, list_pages=pages):
+    """Resolve once at an owner click; never follow a moving branch or reuse a version."""
+    repo, mod = identity(e)
+    require(e["MODE"] == "stage", "Stage mode required")
+    require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e["GITHUB_REF"] == "refs/heads/main", "Owner dispatch on main required")
+    require(e.get("GITHUB_RUN_ATTEMPT") == "1", "Fresh dispatch required; do not rerun a staging request")
+    require(e.get("RELEASE_ENABLED") == "true", "Distribution not enabled after rights review")
+    keys = ("VERSION", "SOURCE_SHA", "CI_RUN_ID")
+    supplied = [bool(e.get(key)) for key in keys]
+    selected = dict(e)
+    if any(supplied) or e.get("BRIDGE_REQUEST"):
+        require(all(supplied), "Provide all three exact fields or leave all blank")
+    else:
+        require(e["GITHUB_ACTOR"] == e["GITHUB_TRIGGERING_ACTOR"] == "heatwaveqc" and e.get("GITHUB_ACTOR_ID") == "22598785", "Owner click required for automatic selection")
+        sha = e["GITHUB_SHA"]
+        require(SHA.fullmatch(sha) and SHA.fullmatch(e["CI_PIN"]), "Exact source and CI pin required")
+        require(read(f"repos/{repo}/git/ref/heads/main")["object"]["sha"] == sha, "Main moved; click again for the new source")
+        raw = read(f"repos/{repo}/contents/gradle.properties?ref={sha}")
+        require(raw.get("encoding") == "base64" and raw.get("type") == "file", "Expected committed gradle.properties")
+        props = base64.b64decode(raw["content"]).decode("utf-8")
+        def prop(name):
+            matches = re.findall(r"(?m)^\s*" + re.escape(name) + r"\s*=\s*([^\r\n]+)$", props)
+            require(len(matches) == 1, "Expected one literal " + name)
+            return matches[0].strip()
+        require(prop("mod_id") == mod, "Committed mod ID mismatch")
+        version = valid_version(prop("mod_version"))
+        listing = list_pages(f"repos/{repo}/actions/workflows/module-ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=100")
+        rows = [r for page in listing for r in page["workflow_runs"]]
+        require(listing and all(page["total_count"] == len(rows) for page in listing) and len({r["id"] for r in rows}) == len(rows), "Incomplete main CI inventory")
+        require(rows and all(r["head_sha"] == sha and r["head_branch"] == "main" and r["event"] == "push" and r["path"] == ".github/workflows/module-ci.yml" for r in rows), "No exact main module CI")
+        # Do not select an older green run if the newest exact-source run failed or is pending.
+        latest = max(rows, key=lambda r: (r["created_at"], r["id"]))
+        selected.update(VERSION=version, SOURCE_SHA=sha, CI_RUN_ID=str(latest["id"]))
+    stage_request(selected)
+    verify_main_ci(selected, read)
+    require_new_version(repo, "v"+selected["VERSION"])
+    return {key: selected[key] for key in keys}
 
 def main_current(repo, sha):
     require(api(f"repos/{repo}/git/ref/heads/main")["object"]["sha"] == sha, "Main moved; request fresh release approval")
@@ -256,7 +296,14 @@ def verify(e, root):
 def main():
     e = os.environ
     command = sys.argv[1]
-    if command == "preflight":
+    if command == "select":
+        require(e["MODE"] in ("rehearse", "stage"), "Invalid selection mode")
+        selected = select_stage(e) if e["MODE"] == "stage" else {key: "" for key in ("VERSION", "SOURCE_SHA", "CI_RUN_ID")}
+        with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            for key, value in selected.items():
+                output.write(f"{key.lower()}={value}\n")
+        print("Selected exact request:", json.dumps(selected))
+    elif command == "preflight":
         identity(e)
         require(e["MODE"] in ("rehearse", "stage"), "Invalid mode")
         require(e["GRADLE_VERSION"] in ("8.14.3", "9.2.1"), "Unsupported Gradle pin")
