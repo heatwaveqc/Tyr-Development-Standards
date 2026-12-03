@@ -37,6 +37,7 @@ class AdvanceControllerTests(unittest.TestCase):
         self.handoff={"schema":1,"head":SNAP["head"],"target":"main","writer":"feature",
                       "depends_on":[],"acceptance":"#48","scope":"docs"}
         self.original=dict(SNAP,scope=clean.existing.digest(self.handoff),
+                           paths=clean.existing.digest(ROW["paths"]),
                            policy=clean.existing.digest({"integration":POLICY,"executor":self.cfg}))
         self.binding=dict(self.original,advance={"mode":"one-clean-target-advance","branch":"feature/test",
                                                  "delta":"6"*64,"max_advances":1})
