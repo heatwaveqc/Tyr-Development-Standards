@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -219,7 +220,7 @@ class GitJournal:
         # Git authorship is not authentication. Native writer enforcement is
         # mandatory. One child of the exact expected remote journal commit.
         return sha(self._git("commit-tree", tree, "-p", expected,
-                             data=b"Tyr integration ledger append\n",
+                             data=("Tyr integration ledger append " + secrets.token_hex(32) + "\n").encode("ascii"),
                              extra_env=identity).strip().decode("ascii"))
 
     def _push(self, candidate):
@@ -227,9 +228,16 @@ class GitJournal:
         # The native host must forbid deletion/rewind for all actors: without
         # that premise, a normal push could recreate or advance an older ref.
         # Never use force, --force-with-lease, wildcard, or target ref writes.
-        self._git("push", "--porcelain", "--no-force", "--no-follow-tags",
-                  "--no-verify", "--recurse-submodules=no", self.remote,
-                  candidate + ":" + self.ref)
+        raw = self._git("push", "--porcelain", "--no-force", "--no-follow-tags",
+                        "--no-verify", "--recurse-submodules=no", self.remote,
+                        candidate + ":" + self.ref)
+        # Only a native fast-forward status is an affirmative write; an
+        # up-to-date result must never let a second invoker claim the lease.
+        statuses = [line.split("\t") for line in raw.decode("utf-8").splitlines()
+                    if "\t" in line]
+        require(len(statuses) == 1 and len(statuses[0]) == 3 and
+                statuses[0][0] == " " and statuses[0][1].endswith(":" + self.ref),
+                "native push did not confirm a single fast-forward append")
 
     def append(self, *, expected_tip, kind, tx, payload, now):
         """Propose, validate, append, and independently read back one event.

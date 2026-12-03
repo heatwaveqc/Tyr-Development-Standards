@@ -116,6 +116,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.store.read().tip, winner["tip"])
         self.assertEqual(len(self.store.read().events), 1)
 
+    def test_identical_concurrent_events_have_distinct_write_candidates(self):
+        other = self.client("identical")
+        original = self.store._push
+        winner = {}
+        def race(candidate):
+            winner.update(self.append(other, expected=self.genesis))
+            self.assertNotEqual(candidate, winner["candidate"])
+            original(candidate)
+        self.store._push = race
+        result = self.append(expected=self.genesis)
+        self.assertEqual(winner["state"], "committed")
+        self.assertEqual(result["state"], "uncertain")
+        self.assertFalse(result["write_confirmed"])
+        self.assertEqual(len(self.store.read().events), 1)
+
+    def test_up_to_date_response_cannot_confirm_write(self):
+        first = self.append()
+        with self.assertRaisesRegex(m.StorageStop, "did not confirm"):
+            self.store._push(first["candidate"])
+
     def test_response_lost_after_native_append(self):
         original = self.store._push
         def lost(candidate):
