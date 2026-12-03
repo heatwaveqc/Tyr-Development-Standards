@@ -47,7 +47,7 @@ After this gate is merged and its exact current-main run is successful:
    exact settings, check protection enforcement and a harmless test PR if
    authorized. Do not probe with direct protected-main writes, add admin tokens
    to CI, change releases, delete refs, or modify other repositories.
-   Record evidence and blockers in #51; keep #48's write-mode pilot disabled.
+   Record evidence and blockers in #51; update the local canonical settings mirror in [repository settings](repository-settings.md) after verified readback and integrate its scoped source change before completing the administrative task. Keep #48's write-mode pilot disabled.
 
 Settings may require repository owner administration; normal connector writes
 cannot configure these endpoints. Default token restrictions are not equivalent
