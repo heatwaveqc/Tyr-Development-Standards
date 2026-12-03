@@ -3,7 +3,7 @@
   "mode": "shadow",
   "repository": "heatwaveqc/Tyr-Development-Standards",
   "target": "main",
-  "tooling_sha": "62cbacff1d63b9c9239f9d83870e79177b92bcbc",
+  "tooling_sha": "7bdfeb9fd89d9afb80bc3fc0674cf7396aa9752c",
   "caller": "native-clean.yml",
   "candidate_workflow_blob": "d8e85f46a2275e2b8fd0673ebffefc7cb4715952",
   "allowed_paths": [
@@ -23,8 +23,8 @@
   },
   "baseline": {
     "ruleset_id": 28670522,
-    "verified_at": "2026-12-03T19:38:30Z",
-    "evidence": "https://github.com/heatwaveqc/Tyr-Development-Standards/issues/48#issuecomment-7390008108",
+    "verified_at": "2026-12-03T18:13:18Z",
+    "evidence": "https://github.com/heatwaveqc/Tyr-Development-Standards/issues/48#issuecomment-7387802050",
     "no_bypass": true,
     "rules": [
       {
@@ -63,8 +63,7 @@
           ]
         }
       }
-    ],
-    "allow_merge_commit": true
+    ]
   },
   "ledger": {
     "issue_number": 48,

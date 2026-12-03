@@ -120,7 +120,7 @@ class ProtectionTrace:
             self.events.append("repository identity-match="+flag(value.get("full_name")==self.repo)
                                +" default-main="+flag(value.get("default_branch")=="main")
                                +" allow_merge_commit="+merge_setting(value)
-                               +" baseline-merge-attested="+flag(self.b.get("allow_merge_commit") is True))
+                               +" baseline-merge-attested="+flag(self.b.get("merge_setting_receipt",{}).get("value") is True))
         elif self.stage=="branch":
             protection=value.get("protection")
             self.events.append("branch name-main="+flag(value.get("name")=="main")
@@ -242,8 +242,9 @@ def main():
     cfg_path=local/".github/native-clean.json"
     policy_path=local/".github/integration-policy.json"
     qa_path=local/".github/integration-qa.json"
+    mirror_path=local/"docs/repository-settings.md"
     # Check local committed bytes before loading either config or code.
-    for path in (cfg_path,policy_path,qa_path,Path(__file__).resolve()):
+    for path in (cfg_path,policy_path,qa_path,mirror_path,Path(__file__).resolve()):
         rel=path.relative_to(local).as_posix()
         committed=subprocess.check_output(["git","-C",str(local),"show",rev+":"+rel],timeout=15)
         require(path.read_bytes()==committed,"uncommitted caller input")
@@ -259,7 +260,7 @@ def main():
     import integration_control_grant as grants
     import integration_queue as queue
     policy=integration_policy.load(policy_path)
-    clean.validate_config(cfg,policy)
+    cfg=clean.config_from_mirror(cfg,policy,mirror_path.read_text(encoding="utf-8"))
     qa=json.loads(qa_path.read_text())
     token=os.environ["GITHUB_TOKEN"]
     api=queue.API(clean.REPO,token)

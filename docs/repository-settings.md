@@ -40,3 +40,35 @@ The script uses GitHub's documented repository immutable-release, deployment env
 ## Integration executor configuration baseline (owner decision 2026-12-03)
 
 For each opted-in target, document the actual owner-verified GitHub repository configuration in the existing local settings/authority document or reviewed executor config: target and ruleset/branch protection identity, active enforcement, strict required status contexts and their trusted app/workflow identity, required reviews, no unapproved bypass, non-fast-forward/deletion restrictions, verification date and evidence source. GitHub remains the enforcement authority. An authorized settings change must update/reconcile that baseline and affected executor config before automatic integration resumes. Verify at installation, change, detected inconsistency or incident; use ordinary runner observations where available. Do not require admin-level ruleset visibility on every routine transaction or inject administrative tokens; a missing or contradicted baseline, known drift or absent required check stops automation. No permission/settings change is authorized by this documentation. See the [authorized integration contract](../workflows/continuous-integration.md#authorized-integration-execution-owner-decision-2026-12-03).
+
+## Canonical local settings mirror (owner decision 2026-12-03, #73)
+
+For each Tyr repository, the canonical lookup is its own `docs/repository-settings.md`. Mirror every nonsecret repository/environment variable or administrative setting needed by tooling or agents that ordinary reader permissions cannot reliably obtain. Never copy secret values, tokens, passwords, credentials, arbitrary environment dumps or API responses; secret presence/authentication status only. Variables classified nonsecret must actually be safe to publish in that repository. No new authority to change settings, release, or merge is implied.
+
+The authorized administrator (including Codex) owns **both** the GitHub settings change and the mirror reconciliation in the same administrative task. Read live state with appropriate existing authority, apply only the approved change, verify actual readback, record account/workstream, authorization and evidence issue/comment and UTC timestamp, then update the local Markdown via scoped reviewed source PR before declaring the task complete or resuming dependent automation. A request or intended setting is not a verified value. If the task is interrupted, record actual verified changes and any unknowns in the existing issue; stop dependent execution until reconciled. No blind retry or rollback. Manual/UI settings changes must follow the same contract. If an agent cannot read or change the setting, send the exact readback/reconciliation handoff to the owner-authorized administrator, not an invented value or a privileged token. Existing owner-local provisioning scripts remain dry-run/apply with readback; the executing Codex must complete this Markdown handoff for every affected repo, including verified preexisting values that are required but missing. Do not treat their final console success as mirror completion. Do not use a central cross-repository list as a substitute for local evidence.
+
+Use one visible fenced JSON block between the `tyr-settings:begin/end` HTML comments in that Markdown; preserve other prose. See `templates/repository-settings.md` and `scripts/repository_settings_mirror.py`. Keys are explicit scopes: `repository.allow_merge_commit`, `actions.setting.default_workflow_permissions`, `actions.variable.TYR_RELEASE_ENABLED`, `environment.tyr-release.variable.NAME`, `actions.secret.CURSEFORGE_API_KEY`. Values are reviewed nonsecret scalars (booleans, bounded integers/strings, or null for a verified unset value) or a secret-presence boolean. Never use null for unknown/denied visibility. Complex protection rules remain in their reviewed settings/authority contract; add structured capability support separately when needed rather than dump arbitrary data. The first mirror entry uses actual readback, not template assumptions. An unverified value is absent from the mirror and must be reported unknown. GitHub remains authoritative: exact visible mismatch (including explicit false/null) stops affected automation; do not override with the mirror. A missing field may use a valid reviewed mirror only when the applicable workflow policy expressly permits absence-based fallback. An arbitrary API error is not proof of omission; native protection/release gates remain mandatory. Reading the mirror does not grant permission.
+
+Helper: `python scripts/repository_settings_mirror.py --repo heatwaveqc/REPO --file /path/to/repo/docs/repository-settings.md validate` returns structure and content digest; `lookup KEY` returns value/provenance, optionally `--observed-json VALUE` for exact live comparison. Use `update KEY --receipt /path/to/verified-nonsecret-receipt.json --expected-digest DIGEST` to edit the local worktree only; obtain the digest from the validate command and record the actual administrator's verified evidence. The helper validates the supplied receipt, not the truth of its readback. Review/commit normally; reject stale, conflicting same-time or malformed receipts. New repos initialize an empty block using the template with the exact repository name. Existing repos adopt under the downstream review contract without inventing history. Tooling pins remain immutable; do not duplicate the mirror into unrelated config except a transitional reviewed compatibility projection; future adoption should consume the Markdown lookup directly.
+
+### Verified local settings — Tyr-Development-Standards
+
+<!-- tyr-settings:begin -->
+```json
+{
+  "schema": 1,
+  "repository": "heatwaveqc/Tyr-Development-Standards",
+  "settings": {
+    "repository.allow_merge_commit": {
+      "kind": "nonsecret",
+      "value": true,
+      "verified_at": "2026-12-03T19:38:30Z",
+      "verified_by": "heatwaveqc",
+      "workstream": "Standards integration",
+      "authorization": "https://github.com/heatwaveqc/Tyr-Development-Standards/issues/51",
+      "evidence": "https://github.com/heatwaveqc/Tyr-Development-Standards/issues/48#issuecomment-7390008108"
+    }
+  }
+}
+```
+<!-- tyr-settings:end -->
