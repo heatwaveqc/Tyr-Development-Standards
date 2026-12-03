@@ -98,6 +98,12 @@ class ExecutorTests(unittest.TestCase):
                 self.assertEqual(a["state"], "blocked")
                 self.assertFalse(a["write_enabled"])
 
+    def test_unapproved_snapshot_still_available_for_review(self):
+        result = self.evaluate(authorization=m.Stop("no grant"))
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual(result["snapshot"], self.binding)
+        self.assertNotIn("authorization", result)
+
     def test_race_and_revoke_before_shadow_disposition(self):
         cases = {"live_candidate": [self.pr, m.Stop("base moved")],
                  "authorization": [self.auth, m.Stop("revoked")],

@@ -191,10 +191,23 @@ def receipt_for(api, row, policy, cfg):
     matching = [a for a in exact if run_id(a) == newest]
     require(len(matching) == 1 and not matching[0].get("expired"),
             "ambiguous or expired latest receipt")
-    run = api.get(f"/actions/runs/{newest}")
     workflow = policy["candidate_workflow"]
+    workflow_info = api.get("/actions/workflows/" + workflow)
+    require(workflow_info.get("state") == "active" and
+            workflow_info.get("path") == ".github/workflows/" + workflow,
+            "candidate workflow not active or recognized")
+    # The first pilot is deliberately conservative: a newer run with no
+    # exact receipt could be a failed/aborted attempt at this snapshot.
+    # Do not resurrect an older green result, even if the newer run may
+    # have selected unrelated work. Later phases can classify that evidence.
+    latest = api.get("/actions/workflows/" + workflow + "/runs?branch=" +
+                     quote(policy["default_branch"], safe="") + "&per_page=1")["workflow_runs"]
+    require(len(latest) == 1 and latest[0].get("id") == newest,
+            "newer or unclassified candidate run; no older PASS substitution")
+    run = api.get(f"/actions/runs/{newest}")
     path = ".github/workflows/" + workflow
-    require(run.get("id") == newest and run.get("path", "").split("@")[0] == path and
+    require(run.get("id") == newest and run.get("workflow_id") == workflow_info.get("id") and
+            run.get("path", "").split("@")[0] == path and
             run.get("head_branch") == policy["default_branch"] and
             (run.get("head_repository") or {}).get("full_name") == policy["repository"] and
             (run.get("repository") or {}).get("full_name") == policy["repository"] and
@@ -271,8 +284,11 @@ def evaluate(api, row, policy, cfg, now, clock=None):
         validate_paths(row, cfg["allowed_paths"])
         expected = binding(policy["repository"], row, digest({"integration": policy, "executor": cfg}))
         pr = live_candidate(api, row, policy)
+        # A reviewer needs the exact binding before authorizing. This is
+        # only a proposed scope, not a grant or a PASS.
+        result["snapshot"] = expected
         auth = authorization(api, pr, expected, cfg, now)
-        result.update(authorization=auth, snapshot=expected)
+        result["authorization"] = auth
         evidence = receipt_for(api, row, policy, cfg)
         result["receipt"] = evidence
         result["protection"] = protection(api, row, cfg)
@@ -320,14 +336,32 @@ def trusted_context(api, policy, cfg, env, event):
         # accepted by the default-branch guard. Schedule discovers new grants.
         raise Stop("review event requires separate trusted default-branch routing")
 
+def verify_trusted_input(path, revision):
+    """Require committed bytes from the current trusted default-branch checkout."""
+    path = Path(path).resolve()
+    root = Path(subprocess.check_output(
+        ["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
+        text=True).strip()).resolve()
+    rel = path.relative_to(root).as_posix()
+    actual = subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+    require(actual == revision, "configuration checkout is not current default branch")
+    committed = subprocess.check_output(["git", "-C", str(root), "show", revision + ":" + rel])
+    require(path.read_bytes() == committed, "configuration differs from trusted committed bytes")
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--policy", required=True)
     p.add_argument("--executor", required=True)
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    # The template pins the tooling separately from the reviewed local config.
+    revision = status.sha(os.environ["GITHUB_SHA"])
+    verify_trusted_input(args.policy, revision)
+    verify_trusted_input(args.executor, revision)
     policy = integration_policy.load(args.policy)
     cfg = config(args.executor, policy)
+    require(os.environ.get("GITHUB_REPOSITORY") == policy["repository"], "repository mismatch")
     revision = subprocess.check_output(["git", "-C", str(Path(__file__).resolve().parent),
                                         "rev-parse", "HEAD"], text=True).strip()
     require(revision == cfg["tooling_sha"], "tooling checkout not pinned")

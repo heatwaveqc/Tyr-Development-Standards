@@ -171,7 +171,7 @@ def receipt(run,bases):
     status=("PASS" if green else "NOT PASS")+(" / current" if fresh else " / STALE")
     steps=", ".join(k+"="+state(data.get(k)) for k in needed)
     label="baseline" if data["pr"]=="0" else "#"+data["pr"]
-    return [f"- {label} · {target} · **{status}** · artifact {integer(matches[0]['id'])}",
+    return [f"- {label} · {target} · **{status}** · artifact {evidence['artifact_id']}",
             f"  - base {data['base']}, head {data['head']}",
             f"  - candidate {data['candidate']}, tree {data['tree']}",
             f"  - {steps}"]
