@@ -1,6 +1,6 @@
 # Ruleset-only protection observation (#48)
 
-The existing executor's classic-protection requirement does not fit Standards' Protect Main ruleset (recorded in #51). This separate read-only observer is intentionally not wired into the pending authorization change #61. After that change integrates, select this observer explicitly in trusted local configuration; preserve the existing classic observer and do not fall back on an API failure.
+The existing executor's classic-protection requirement does not fit Standards' Protect Main ruleset (recorded in #51). The executor now selects this read-only observer explicitly with protection_kind: ruleset-only in trusted local configuration after #61 integration. Missing protection_kind retains the existing classic observer; never fall back on an API failure. The example configuration is uninstalled.
 
 The narrow supported profile is a single active repository-owned branch ruleset targeting the exact default branch, with explicit classic-disabled/protected branch summary, PR-only, non-fast-forward and deletion protection, strict required status contexts bound to positive native integration IDs, no creation exception, and zero native review requirements consistent with issue-comment grant mode. It rejects inherited/multiple/mixed/unknown rulesets, additional unverified restrictions, nonzero native approval/code-owner/last-push/conversation requirements, or merge methods that cannot produce a merge commit. Other profiles need separate compatibility review. No classic protection 404 is interpreted as absence.
 

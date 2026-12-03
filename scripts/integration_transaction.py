@@ -9,6 +9,8 @@ import json
 import re
 from datetime import datetime, timezone
 
+import integration_control_grant as control_grant
+
 MARKER = "tyr-integration-transaction:v1 "
 SHA = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -56,7 +58,11 @@ def reservation(auth, snapshot, receipt, acceptance, qa):
     preconditions. The reservation cannot substitute for those rechecks.
     """
     validate_binding(snapshot)
-    exact_fields(auth, ("review_id", "integrator_id", "binding", "expires"))
+    require(isinstance(auth, dict), "invalid authorization record")
+    keys = {"review_id", "integrator_id", "binding", "expires"}
+    require(set(auth) in (keys, keys | {"control"}), "unexpected authorization fields")
+    if "control" in auth:
+        control_grant.validate_record(auth)
     require(auth["binding"] == snapshot and ident(auth["review_id"])
             and ident(auth["integrator_id"]), "authorization/snapshot mismatch")
     stamp(auth["expires"])
@@ -139,6 +145,8 @@ def fold(events, repository, target):
             require(active is None and tx not in records and auth["review_id"] not in used_reviews
                     and snapshot_key not in used_snapshots, "reservation conflict or replay")
             require(now < stamp(auth["expires"]), "expired reservation")
+            if "control" in auth:
+                require(stamp(auth["control"]["created_at"]) <= now, "control grant not yet issued")
             records[tx] = {"state": "reserved", "reservation": value, "last": event}
             used_reviews.add(auth["review_id"])
             used_snapshots.add(snapshot_key)

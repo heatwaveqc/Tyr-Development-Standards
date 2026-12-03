@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Phase 1 singleton shadow executor. No GitHub write API or merge capability.
 
-Use native independent PR reviews as authenticated, revocable authorization.
+Use configured authenticated control-plane grants or optional native reviews.
 Reuse inventory and structured candidate receipts. Unknown enforcement stops.
 """
 import argparse
@@ -16,6 +16,8 @@ from urllib.parse import quote
 
 import integration_queue as queue
 import integration_policy
+import integration_control_grant as control_grant
+import integration_ruleset_protection as ruleset_protection
 import report_integration_status as status
 
 MARKER = "tyr-integration-merge:v1 "
@@ -57,16 +59,25 @@ def unique_ids(values):
 
 def config(path, policy):
     c = json.loads(Path(path).read_text(encoding="utf-8"))
-    require(isinstance(c, dict) and set(c) == {
+    required = {
         "schema", "mode", "repository", "target", "integrator_ids",
         "tooling_sha", "candidate_workflow_blob", "protection_digest",
-        "allowed_paths"}, "invalid executor configuration")
+        "allowed_paths"}
+    require(isinstance(c, dict) and required <= set(c) <= required | {"authorization", "protection_kind"},
+            "invalid executor configuration")
+    # Missing authorization is legacy native-review mode only; never fall
+    # back from an explicit issue-comment mode to a different authority.
+    authorization_mode = control_grant.validate_config(c.get("authorization", {"mode": "native-review"}))["mode"]
+    kind = c.get("protection_kind", "classic")
+    require(kind in ("classic", "ruleset-only"), "unknown native protection profile")
+    require(kind != "ruleset-only" or authorization_mode == "issue-comment",
+            "ruleset-only pilot requires issue-comment authorization")
     require(type(c["schema"]) is int and c["schema"] == 1 and c["mode"] == "shadow",
             "only shadow mode implemented")
     require(c["repository"] == policy["repository"] and
             c["target"] in policy["candidate_targets"] and
             c["target"] == policy["default_branch"], "unsupported pilot repository/target")
-    require(unique_ids(c["integrator_ids"]), "invalid independent reviewer allowlist")
+    require(unique_ids(c["integrator_ids"]), "invalid delegated integration actor allowlist")
     require(all(isinstance(c[k], str) and SHA.fullmatch(c[k])
                 for k in ("tooling_sha", "candidate_workflow_blob")), "invalid immutable pin")
     require(isinstance(c["protection_digest"], str) and HEX.fullmatch(c["protection_digest"]),
@@ -234,6 +245,13 @@ def protection(api, row, cfg):
     No observation here asserts atomic native base/authorization enforcement.
     An independently proven write adapter is deliberately not implemented.
     """
+    kind = cfg.get("protection_kind", "classic")
+    require(kind in ("classic", "ruleset-only"), "unknown native protection profile")
+    if kind == "ruleset-only":
+        try:
+            return ruleset_protection.observe(api, row, cfg)
+        except ruleset_protection.ProtectionStop as exc:
+            raise Stop(str(exc)) from exc
     target = quote(row["target"], safe="")
     branch = api.get("/branches/" + target)
     require(branch.get("protected") is True, "branch not protected")
@@ -241,13 +259,33 @@ def protection(api, row, cfg):
     rules = list(api.pages("/rules/branches/" + target))
     checks = legacy.get("required_status_checks") or {}
     review = legacy.get("required_pull_request_reviews") or {}
-    require(checks.get("strict") is True and review.get("required_approving_review_count", 0) > 0
+    require(checks.get("strict") is True
             and (legacy.get("enforce_admins") or {}).get("enabled") is True,
-            "strict required checks/reviews/admin enforcement not observed")
+            "strict required checks/admin enforcement not observed")
+    mode = cfg.get("authorization", {"mode": "native-review"})["mode"]
+    if mode == "native-review":
+        require(review.get("required_approving_review_count", 0) > 0,
+                "native review enforcement not observed")
+    else:
+        # A local zero-review native policy is legitimate. Where native
+        # approvals are required, issue-comment mode cannot establish their
+        # satisfaction; use the existing native-review mode for now.
+        require(type(review.get("required_approving_review_count", 0)) is int
+                and review.get("required_approving_review_count", 0) == 0
+                and review.get("require_code_owner_reviews", False) is False
+                and review.get("require_last_push_approval", False) is False,
+                "local native review requirement needs native-review mode")
     required = {(x["context"], x.get("app_id")) for x in checks.get("checks", [])}
     require({x[0] for x in required} == set(checks.get("contexts", [])),
             "legacy required context identity unknown")
     for rule in rules:
+        if rule.get("type") == "pull_request" and mode == "issue-comment":
+            p = rule["parameters"]
+            require(type(p.get("required_approving_review_count")) is int
+                    and p["required_approving_review_count"] == 0
+                    and p.get("require_code_owner_review", False) is False
+                    and p.get("require_last_push_approval", False) is False,
+                    "local ruleset native review requirement needs native-review mode")
         if rule.get("type") == "required_status_checks":
             p = rule["parameters"]
             require(p.get("strict_required_status_checks_policy") is True,
@@ -270,6 +308,13 @@ def protection(api, row, cfg):
     return {"digest": observed, "contexts": sorted([list(k) for k in required])}
 
 def authorization(api, pr, expected, cfg, now):
+    mode = cfg.get("authorization", {"mode": "native-review"})
+    control_grant.validate_config(mode)
+    if mode["mode"] == "issue-comment":
+        try:
+            return control_grant.authorization(api, expected, mode, cfg["integrator_ids"], now)
+        except ValueError as exc:
+            raise Stop("missing or invalid authenticated control authorization") from exc
     reviews = list(api.pages(f"/pulls/{pr['number']}/reviews"))
     return review_authorization(pr, reviews, contributor_ids(api, pr), expected,
                                 cfg["integrator_ids"], now)

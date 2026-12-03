@@ -1,11 +1,15 @@
 import copy
 import sys
 import unittest
+from unittest.mock import patch
+import tempfile
+import json
 from pathlib import Path
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import integration_ruleset_protection as m
+import authorized_integration_executor as executor
 
 class API:
     def __init__(self, repository, responses):
@@ -207,6 +211,34 @@ class RulesetTests(unittest.TestCase):
         self.api.pages = pages
         with self.assertRaisesRegex(m.ProtectionStop, "evidence changed"):
             self.observe()
+
+    def test_executor_explicit_dispatch_never_falls_back(self):
+        self.cfg["protection_kind"] = "ruleset-only"
+        result = executor.protection(self.api, self.row, self.cfg)
+        self.assertEqual(result["kind"], "ruleset-only")
+        self.detail.pop("bypass_actors")
+        with self.assertRaises(executor.Stop):
+            executor.protection(self.api, self.row, self.cfg)
+        self.assertNotIn("/branches/main/protection", self.api.calls)
+        self.cfg["protection_kind"] = "unknown"
+        with self.assertRaises(executor.Stop):
+            executor.protection(self.api, self.row, self.cfg)
+
+    def test_config_requires_explicit_compatible_mode(self):
+        cfg = dict(self.cfg, schema=1, mode="shadow", protection_kind="ruleset-only",
+                   integrator_ids=[42], tooling_sha="1"*40,
+                   candidate_workflow_blob="2"*40, allowed_paths=["docs/example.md"],
+                   authorization={"mode":"issue-comment","issue_number":48,
+                                  "issue_id":123456,"allowed_app_ids":[None]})
+        policy = {"repository": self.repo, "default_branch": "main", "candidate_targets":["main"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "executor.json"
+            p.write_text(json.dumps(cfg))
+            self.assertEqual(executor.config(p, policy)["protection_kind"], "ruleset-only")
+            cfg["authorization"] = {"mode":"native-review"}
+            p.write_text(json.dumps(cfg))
+            with self.assertRaises(executor.Stop):
+                executor.config(p, policy)
 
     def test_access_denial_is_not_no_protection(self):
         for path in ("/branches/main", "/rules/branches/main", "/rulesets/" + str(self.rid)):

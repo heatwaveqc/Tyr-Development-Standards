@@ -11,5 +11,15 @@
   "protection_digest": "0000000000000000000000000000000000000000000000000000000000000000",
   "allowed_paths": [
     "docs/pilot-example.md"
-  ]
+  ],
+  "authorization": {
+    "mode": "issue-comment",
+    "issue_number": 123,
+    "issue_id": 123456789,
+    "allowed_app_ids": [
+      null,
+      123456
+    ]
+  },
+  "protection_kind": "ruleset-only"
 }
