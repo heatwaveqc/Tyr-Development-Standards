@@ -20,6 +20,7 @@ import integration_control_grant as grants
 import integration_native_result as native
 import integration_ordinary_receipt as ordinary
 import integration_policy
+import repository_settings_mirror as settings_mirror
 import integration_queue as queue
 import integration_advance_controller as advancement
 import sys
@@ -51,11 +52,16 @@ def normalized_rules(rules):
     return sorted(result, key=lambda x:x["type"])
 
 def verify_baseline_shape(b):
-    require(isinstance(b, dict) and set(b) == {"ruleset_id","verified_at","evidence",
-            "no_bypass","rules"} and ident(b["ruleset_id"]) and b["no_bypass"] is True
-            and isinstance(b["evidence"],str) and b["evidence"].startswith(
+    fields = {"ruleset_id","verified_at","evidence","no_bypass","rules"}
+    require(isinstance(b, dict) and fields <= set(b) <= fields | {"merge_setting_receipt"}
+            and ident(b["ruleset_id"]) and b["no_bypass"] is True
+             and isinstance(b["evidence"],str) and b["evidence"].startswith(
                 "https://github.com/"+REPO+"/issues/") and len(b["evidence"])<=500,
             "owner-verified settings baseline missing")
+    if "merge_setting_receipt" in b:
+        receipt=b["merge_setting_receipt"]
+        settings_mirror.validate_entry("repository.allow_merge_commit",receipt,REPO)
+        require(receipt["value"] is True,"verified merge setting is not affirmative")
     grants.stamp(b["verified_at"])
     rules = {r["type"]:r["parameters"] for r in normalized_rules(b["rules"])}
     require(rules["deletion"]=={} and rules["non_fast_forward"]=={},
@@ -117,6 +123,24 @@ def validate_config(cfg, policy):
             and len(set(l["app_ids"]))==len(l["app_ids"]), "invalid existing ledger config")
     return cfg
 
+def config_from_mirror(cfg,policy,markdown=None):
+    """Load canonical reviewed receipt into ephemeral config, not a second setting.
+
+    Caller must verify Markdown is committed in trusted default-branch checkout.
+    Full receipt participates in existing policy/grant digest. Legacy callers
+    without the mirror still require literal live true.
+    """
+    require(isinstance(cfg,dict) and isinstance(cfg.get("baseline"),dict)
+            and "merge_setting_receipt" not in cfg["baseline"]
+            and "allow_merge_commit" not in cfg["baseline"],
+            "merge setting must come from canonical Markdown")
+    effective=dict(cfg,baseline=dict(cfg["baseline"]))
+    if markdown is not None:
+        receipt=settings_mirror.lookup(markdown,REPO,"repository.allow_merge_commit")
+        receipt.pop("source")
+        effective["baseline"]["merge_setting_receipt"]=receipt
+    return validate_config(effective,policy)
+
 def baseline(api,cfg):
     """Check ordinary visible enforcement against owner-reviewed baseline.
 
@@ -128,7 +152,12 @@ def baseline(api,cfg):
     repo=api.get("")
     branch=api.get("/branches/"+TARGET)
     require(repo.get("full_name")==REPO and repo.get("default_branch")==TARGET
-            and repo.get("allow_merge_commit") is True and branch.get("name")==TARGET
+            # Get a repository may omit merge settings for a read-only
+            # token. Only an explicit reviewed affirmative baseline covers
+            # omission. A present false/null/non-bool always contradicts it.
+            and (repo.get("allow_merge_commit") is True or
+                 ("allow_merge_commit" not in repo and b.get("merge_setting_receipt",{}).get("value") is True))
+            and branch.get("name")==TARGET
             and branch.get("protected") is True
             and branch.get("protection",{}).get("enabled") is False,
             "known repository/protection drift")
@@ -528,13 +557,18 @@ def main():
     p=argparse.ArgumentParser()
     for name in ("policy","executor","qa","output"):
         p.add_argument("--"+name,required=True)
+    p.add_argument("--settings-mirror",help="Trusted local docs/repository-settings.md")
     args=p.parse_args()
     env=os.environ
     revision=ordinary.sha(env["GITHUB_SHA"])
     for path in (args.policy,args.executor,args.qa):
         existing.verify_trusted_input(path,revision)
     policy=integration_policy.load(args.policy)
-    cfg=validate_config(json.loads(Path(args.executor).read_text()),policy)
+    markdown=None
+    if args.settings_mirror:
+        existing.verify_trusted_input(args.settings_mirror,revision)
+        markdown=Path(args.settings_mirror).read_text(encoding="utf-8")
+    cfg=config_from_mirror(json.loads(Path(args.executor).read_text()),policy,markdown)
     pin=subprocess.check_output(["git","-C",str(Path(__file__).resolve().parent),
                                  "rev-parse","HEAD"],text=True).strip()
     require(pin==cfg["tooling_sha"],"tooling revision not pinned")
