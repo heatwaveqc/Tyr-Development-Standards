@@ -63,7 +63,8 @@
           ]
         }
       }
-    ]
+    ],
+    "allow_merge_commit": true
   },
   "ledger": {
     "issue_number": 123,

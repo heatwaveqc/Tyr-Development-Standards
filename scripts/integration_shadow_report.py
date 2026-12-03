@@ -50,6 +50,16 @@ def read_native_log(repo, token, jid, max_log):
 def flag(value):
     return "yes" if value else "no"
 
+def merge_setting(repo):
+    if "allow_merge_commit" not in repo:
+        return "absent"
+    value=repo["allow_merge_commit"]
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    return "other"
+
 def shape_rules(rows,expected,ruleset_id,repo,effective):
     """Bounded known-field presence/equality only; do not echo API values."""
     if not isinstance(rows,list):
@@ -109,7 +119,8 @@ class ProtectionTrace:
         elif self.stage=="repository":
             self.events.append("repository identity-match="+flag(value.get("full_name")==self.repo)
                                +" default-main="+flag(value.get("default_branch")=="main")
-                               +" merge-enabled="+flag(value.get("allow_merge_commit") is True))
+                               +" allow_merge_commit="+merge_setting(value)
+                               +" baseline-merge-attested="+flag(self.b.get("allow_merge_commit") is True))
         elif self.stage=="branch":
             protection=value.get("protection")
             self.events.append("branch name-main="+flag(value.get("name")=="main")

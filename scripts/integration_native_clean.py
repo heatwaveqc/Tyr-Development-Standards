@@ -51,8 +51,10 @@ def normalized_rules(rules):
     return sorted(result, key=lambda x:x["type"])
 
 def verify_baseline_shape(b):
-    require(isinstance(b, dict) and set(b) == {"ruleset_id","verified_at","evidence",
-            "no_bypass","rules"} and ident(b["ruleset_id"]) and b["no_bypass"] is True
+    fields = {"ruleset_id","verified_at","evidence","no_bypass","rules"}
+    require(isinstance(b, dict) and fields <= set(b) <= fields | {"allow_merge_commit"}
+            and ident(b["ruleset_id"]) and b["no_bypass"] is True
+            and ("allow_merge_commit" not in b or b["allow_merge_commit"] is True)
             and isinstance(b["evidence"],str) and b["evidence"].startswith(
                 "https://github.com/"+REPO+"/issues/") and len(b["evidence"])<=500,
             "owner-verified settings baseline missing")
@@ -128,7 +130,12 @@ def baseline(api,cfg):
     repo=api.get("")
     branch=api.get("/branches/"+TARGET)
     require(repo.get("full_name")==REPO and repo.get("default_branch")==TARGET
-            and repo.get("allow_merge_commit") is True and branch.get("name")==TARGET
+            # Get a repository may omit merge settings for a read-only
+            # token. Only an explicit reviewed affirmative baseline covers
+            # omission. A present false/null/non-bool always contradicts it.
+            and (repo.get("allow_merge_commit") is True or
+                 ("allow_merge_commit" not in repo and b.get("allow_merge_commit") is True))
+            and branch.get("name")==TARGET
             and branch.get("protected") is True
             and branch.get("protection",{}).get("enabled") is False,
             "known repository/protection drift")

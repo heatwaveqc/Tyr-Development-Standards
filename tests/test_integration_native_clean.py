@@ -69,6 +69,55 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(m.baseline(self.api,self.cfg),m.existing.digest(self.cfg["baseline"]))
         self.api.responses["/rulesets/7"]=HTTPError(self.api.root,403,"hidden",None,None)
         self.assertEqual(m.baseline(self.api,self.cfg),m.existing.digest(self.cfg["baseline"]))
+    def test_merge_setting_omission_requires_reviewed_attestation(self):
+        repo=self.api.responses[""]
+        # Legacy baseline continues to require a visible affirmative field.
+        self.assertEqual(m.baseline(self.api,self.cfg),m.existing.digest(self.cfg["baseline"]))
+        del repo["allow_merge_commit"]
+        with self.assertRaises(ValueError):
+            m.baseline(self.api,self.cfg)
+        self.cfg["baseline"]["allow_merge_commit"]=True
+        self.assertEqual(m.baseline(self.api,self.cfg),m.existing.digest(self.cfg["baseline"]))
+        repo["allow_merge_commit"]=True
+        self.assertEqual(m.baseline(self.api,self.cfg),m.existing.digest(self.cfg["baseline"]))
+
+    def test_visible_merge_setting_contradiction_never_falls_back(self):
+        self.cfg["baseline"]["allow_merge_commit"]=True
+        for invalid in (False,None,1,"true",[],{}):
+            with self.subTest(value=invalid):
+                self.api.responses[""]["allow_merge_commit"]=invalid
+                with self.assertRaises(ValueError):
+                    m.baseline(self.api,self.cfg)
+
+    def test_invalid_merge_setting_attestation_holds_even_with_visible_true(self):
+        for invalid in (False,None,1,"true",[],{}):
+            with self.subTest(value=invalid):
+                self.cfg["baseline"]["allow_merge_commit"]=invalid
+                with self.assertRaises(ValueError):
+                    m.validate_config(self.cfg,POLICY)
+                with self.assertRaises(ValueError):
+                    m.baseline(self.api,self.cfg)
+        self.cfg["baseline"]["allow_merge_commit"]=True
+        self.cfg["baseline"]["evidence"]=""
+        with self.assertRaises(ValueError):
+            m.baseline(self.api,self.cfg)
+
+    def test_attested_omission_does_not_waive_mandatory_rules(self):
+        del self.api.responses[""]["allow_merge_commit"]
+        self.cfg["baseline"]["allow_merge_commit"]=True
+        effective=self.api.responses["/rules/branches/main"]
+        for rule in effective:
+            if rule["type"]=="pull_request":
+                rule["parameters"]["allowed_merge_methods"]=["squash"]
+        with self.assertRaises(ValueError):
+            m.baseline(self.api,self.cfg)
+        for rule in effective:
+            if rule["type"]=="pull_request":
+                rule["parameters"]["allowed_merge_methods"]=["merge","squash","rebase"]
+        self.api.responses["/rules/branches/main"]=HTTPError(self.api.root,403,"hidden",None,None)
+        with self.assertRaises(HTTPError):
+            m.baseline(self.api,self.cfg)
+
     def test_visible_bypass_or_drift_holds(self):
         detail=self.api.responses["/rulesets/7"]
         detail["bypass_actors"]=[{"actor_id":1}]

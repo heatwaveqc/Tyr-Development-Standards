@@ -125,3 +125,10 @@ class ShadowInstallationTests(unittest.TestCase):
             shadow.protection_diagnostic(api,cfg,clean.baseline,lines.append)
         self.assertIn("http=403",lines[-1])
         self.assertNotIn("secret","\n".join(lines))
+
+    def test_merge_setting_trace_classifies_without_echoing_value(self):
+        self.assertEqual(shadow.merge_setting({}),"absent")
+        self.assertEqual(shadow.merge_setting({"allow_merge_commit":True}),"true")
+        self.assertEqual(shadow.merge_setting({"allow_merge_commit":False}),"false")
+        for value in (None,1,"private arbitrary value",[],{}):
+            self.assertEqual(shadow.merge_setting({"allow_merge_commit":value}),"other")
