@@ -101,7 +101,7 @@ def queue_report(run, bases):
     snap={t:sha(data["bases"][t]) for t in TARGETS}
     rows=data["rows"]
     if len(rows)>5000: raise ValueError("queue unexpectedly large")
-    lines=[f"Inventory artifact {evidence['artifact_id']}; {len(rows)} open PRs in snapshot.",
+    lines=[f"Inventory artifact {integer(matches[0]['id'])}; {len(rows)} open PRs in snapshot.",
            "Current base comparison: "+", ".join(t+" "+("matches" if snap[t]==bases[t] else "STALE") for t in TARGETS)+".",
            "", "| Target | Open | Draft | Ready-labelled with handoff | Missing/stale handoff |",
            "|---|---:|---:|---:|---:|"]
