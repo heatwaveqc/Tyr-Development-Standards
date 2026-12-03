@@ -73,7 +73,7 @@ Do not mistake a receipt for a complete list of branch-required contexts.
   isolated candidate push, no remote feature/shared branch update.
   Read-only rehearsal uses --preview with explicit exact command, no write
   token. Verify receipt, then separately open normal candidate PR and test it.
-  No automatic merge or deletion. Workflow changes require distinct review.
+  The publication mechanism itself performs no merge or deletion. A separate authorized executor requires reviewed opt-in under the [execution contract](continuous-integration.md#authorized-integration-execution-owner-decision-2026-12-03). Workflow changes require distinct review.
 - Subsystem metadata signal (optional): install a no-checkout, read-only
   listener on each relevant permanent branch after reviewed adoption; use
   default-branch workflow_run filter for trusted source and meaningful events.
@@ -100,7 +100,7 @@ leases. TMM's live rehearsal #982 and actual publication #984/#985 proved
 the native execution path; #981 and #987 proved batch integration. Shared
 ports are generalized and require each consumer's live read-only preview,
 then separately authorized publication/CI acceptance. No cross-repo
-deployment or auto-merge is implied. The initial queue is advisory, not
+deployment or merge authority is implied. [Standards #48](https://github.com/heatwaveqc/Tyr-Development-Standards/issues/48) tracks the separate phased authorized executor implementation; this inventory/publication tooling remains unchanged until reviewed adoption. The initial queue is advisory, not
 a ruleset evaluator; check full required contexts and protections manually
 until local enforcement is verified. Event-burst behavior, coverage policy,
 receipt freshness and real trigger delivery must be observed in operation.

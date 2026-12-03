@@ -51,12 +51,12 @@ open PRs, labels, handoffs, dependencies, changed paths, current base heads,
 mergeability and live check state. Report collisions, stale handoffs, failed
 checks, dependency waits, and candidates needing review; evidence gaps are
 not green. Run automatically on relevant PR activity or a modest schedule
-where available, with manual dispatch fallback. Reports are advisory: no
-automatic label promotion, draft conversion, ref deletion or merge in v1.
-Preserve owner/design/authorization and branch-protection rules. Event-driven
-native merge queues can be adopted later only after eligibility, exact
-candidate check enforcement and merge authority are verified. Do not require
-a chat reminder merely to refresh the inventory.
+where available, with manual dispatch fallback. Inventory reports remain
+advisory: no automatic label promotion, draft conversion, ref deletion or
+merge authority arises from a report. Authorized execution is a separate
+opt-in layer under the contract below. Preserve owner/design/authorization
+and branch-protection rules. Do not require a chat reminder merely to refresh
+inventory or communicate verified CI completion.
 
 Generated metadata is not a semantic conflict. Regenerate deterministic
 lock hashes from the reviewed candidate's intended indexed paths and bytes;
@@ -64,6 +64,64 @@ preserve source selections and pin decisions, reject divergent actual
 versions/ownership, and verify the complete chain. Never infer new installed
 files from all untracked content or silently resolve conflicting manifests.
 Automation never grants permission for assembly, boot, packaging or release.
+
+## Authorized integration execution (owner decision 2026-12-03)
+
+The designated integration writer may delegate mechanical execution of
+independently reviewed, owner-approved source integration to a repository-local
+executor under explicitly reviewed local opt-in. The executor is the writer's
+controlled execution mechanism, not another decision maker or competing writer.
+The integration writer retains semantic review, scope, dependency order,
+compatibility and escalation responsibility. Do not require the owner or agent
+to relay green CI or repeat a merge click after valid authorization.
+
+- Keep durable, authenticated, revocable, expiring authorization separate
+  from source handoff and CI evidence. Bind repository, allowed target,
+  specific PR and exact reviewed feature head, accountable integration
+  identity, scope/acceptance, dependencies and explicitly reviewed
+  compatibility constraints. Authorization may precede CI completion.
+  Readiness labels, feature author instructions, a green job, dashboard,
+  candidate publication or arbitrary issue text never authorize merging.
+  Prevent unauthorized self-approval and replay; retain explicit prepare/test
+  versus merge authority. Recheck revocation, expiry and policy before write.
+- Use trusted default-branch controller/configuration, immutable reviewed
+  tooling and least-privilege repository-scoped credentials. Candidate code
+  and its CI run read-only without write credentials, privileged caches or
+  secrets. Enforce actual native branch protections, required reviews and
+  contexts without bypass. Native auto-merge/merge queue is acceptable only
+  when it enforces this contract. The exact current candidate must pass all
+  applicable checks under the reviewed policy; verify head/base, ordered
+  parents, tree, workflow identity, run/attempt and live evidence.
+- Serialize per target and reserve reviewed members. Verify live leases and
+  ensure the protected merge operation enforces the reviewed/tested base
+  and exact head atomically (or equivalent native strict protection).
+  A pre-read plus head-only API or post-merge discovery is not sufficient.
+  No direct protected-ref writes, force pushes, ruleset bypasses or merging
+  with unknown enforcement. If safe enforcement is unavailable, report and
+  retain read-only operation. Reconcile manual writers and uncertain results
+  before retry; verify resulting tree, ancestry and PR disposition.
+- Advance on verified CI completion with independent scheduled reconciliation
+  for missed/suppressed events. Deduplicate exact authorization and snapshot;
+  no blind retries, skipped-check substitution or repeated failing tests.
+  Preserve objective ledger transitions, receipts, outstanding QA and
+  responsible writer. Stop or escalate failed checks, semantic overlap,
+  unknown scope, moved feature head, expired/revoked approval and stale
+  or insufficient evidence. Unrelated authorized work may proceed safely.
+- Begin with guarded single-PR execution. Extend only after verified pilot to
+  durable ordered plans of reviewed exact heads and existing compatible 2–5
+  member batches. A planned earlier merge may advance the base: invalidate
+  old evidence, regenerate/test the new candidate and proceed only if it
+  fits the reviewed compatibility envelope. Unexpected base/paths/overlap
+  require renewed review. Never preapprove arbitrary future feature heads.
+  Later bounded deterministic reconciliation may be separately reviewed and
+  authorized; preserve memberships, pins, semantic source and provenance.
+- No blanket ecosystem enablement: [Standards #48](https://github.com/heatwaveqc/Tyr-Development-Standards/issues/48)
+  tracks phased implementation and Standards pilot; consumer adoption requires
+  reviewed immutable tooling, verified local enforcement and explicit local
+  authority. Existing advisory/publisher mechanisms and stricter local
+  restrictions stay in force until opted in. No new design decisions, full
+  assembly, boot, packaging, release stage/publication, dependency pin changes,
+  or destructive ref actions are implied by integration authorization.
 
 ## Evidence-first integration operation
 
@@ -133,7 +191,7 @@ lease, and pre/post live identity checks. No candidate source execution in
 a write-capable job; no persisted credentials in testing jobs. Reject workflow
 changes in restricted publisher; route them through separately reviewed
 authorized infrastructure publication. Record actual ref readback, candidate,
-parents/tree, members and run. No auto-merge or arbitrary branch update.
+parents/tree, members and run. No merge or arbitrary branch update by the publisher; the separately authorized executor above may consume verified candidate evidence after local adoption.
 Open ordinary candidate PR separately and verify actual CI: GitHub-token
 pushes do not reliably trigger other workflows. Publication is not integration.
 Rehearsal with draft members is read-only and cannot confer eligibility.
