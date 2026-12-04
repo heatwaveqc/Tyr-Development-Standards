@@ -3,11 +3,12 @@
   "mode": "shadow",
   "repository": "heatwaveqc/Tyr-Development-Standards",
   "target": "main",
-  "tooling_sha": "6bd8d93030cd83617191ded5ad6ce44203c0ce54",
+  "tooling_sha": "82868ccad69db88e4284f4275431259c77f17975",
   "caller": "native-clean.yml",
   "candidate_workflow_blob": "d8e85f46a2275e2b8fd0673ebffefc7cb4715952",
   "allowed_paths": [
-    "docs/integration-shadow-pilot.md"
+    "docs/integration-shadow-pilot.md",
+    "tests/test_shadow_failed_ci_fixture.py"
   ],
   "integrator_ids": [
     22598785
