@@ -24,12 +24,16 @@ import repository_settings_mirror as settings_mirror
 import integration_queue as queue
 import integration_advance_controller as advancement
 import sys
+from integration_shadow_report import read_native_log
+from integration_grant_revocation import same_comment
 
 MARKER = "tyr-native-integration:v1 "
 REPO = ordinary.REPO
 TARGET = "main"
 TYPES = {"deletion", "non_fast_forward", "pull_request", "required_status_checks"}
 MAX_RECORDS = 1000
+PILOT_LEDGER_WRITER = 41898282
+PILOT_LEDGER_APP = 15368
 
 def require(ok, reason):
     if not ok:
@@ -238,7 +242,7 @@ def baseline_changes(api,head,base):
         result.update(paths(detail["files"]))
     return sorted(result),ancestor
 
-def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False):
+def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False,observe_only=False):
     existing.validate_paths(row,cfg["allowed_paths"])
     pr=(existing.live_candidate(api,row,policy,handoff_check) if handoff_check is not None
         else existing.live_candidate(api,row,policy))
@@ -267,22 +271,23 @@ def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False)
     # mechanical refresh grant and native reconciliation are a later slice.
     require(ancestor==row["candidate"]["base"],"clean baseline advance requires refresh/review")
     require(pr.get("mergeable_state") == "clean" or
-            (negative_observation and cfg["mode"]=="shadow" and
+            (negative_observation and (cfg["mode"]=="shadow" or observe_only) and
              pr.get("mergeable_state") in ("blocked","unstable")),
             "native mergeability requires attention")
     return pr
 
-def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_check=None,allow_dispatch=False):
+def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_check=None,allow_dispatch=False,observe_only=False):
     result={"pr":row["pr"],"state":"blocked"}
     try:
         require(row.get("candidate") and row.get("handoff"),"missing current candidate/handoff")
-        if cfg["mode"]=="shadow":
-            pr=eligible(api,row,policy,cfg,handoff_check,negative_observation=True)
+        if cfg["mode"]=="shadow" or observe_only:
+            pr=eligible(api,row,policy,cfg,handoff_check,negative_observation=True,
+                        **({"observe_only":True} if observe_only else {}))
         else:
             pr=eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg)
         snapshot=existing.binding(REPO,row,existing.digest({"integration":policy,"executor":cfg}))
         result["snapshot"]=snapshot
-        if cfg["mode"]=="shadow" and pr.get("mergeable_state") in ("blocked","unstable"):
+        if (cfg["mode"]=="shadow" or observe_only) and pr.get("mergeable_state") in ("blocked","unstable"):
             # Read-only diagnostic, never a merge candidate. Do not require a
             # merge grant merely to explain a verified negative check.
             baseline(api,cfg)
@@ -335,7 +340,15 @@ def parse_event(comment,cfg,api):
             and comment.get("created_at")==comment.get("updated_at")
             and "performed_via_github_app" in comment,"untrusted or edited attempt record")
     app=comment["performed_via_github_app"]
+    require(app is None or (isinstance(app,dict) and ident(app.get("id"))),
+            "untrusted attempt writer transport")
     require((None if app is None else app["id"]) in l["app_ids"],"untrusted attempt writer transport")
+    if l["writer_id"]==PILOT_LEDGER_WRITER:
+        user=comment["user"]
+        require(user.get("type")=="Bot" and user.get("login")=="github-actions[bot]"
+                and comment.get("author_association")=="NONE"
+                and isinstance(app,dict) and app["id"]==PILOT_LEDGER_APP,
+                "untrusted native pilot ledger identity")
     grants.stamp(comment["created_at"])
     body=comment["body"]
     require(len(body)<=16000 and body.startswith(MARKER),"invalid attempt record")
@@ -395,7 +408,8 @@ def append(writer,api,cfg,event):
     comment=writer.record(cfg["ledger"]["issue_number"],event_body(event))
     require(parse_event(comment,cfg,api)==event,"attempt write readback mismatch")
     live=api.get("/issues/comments/"+str(comment["id"]))
-    require(parse_event(live,cfg,api)==event,"attempt record not durably observed")
+    require(parse_event(live,cfg,api)==event and same_comment(live,comment),
+            "attempt record not durably observed")
 
 def missing_candidate_decision(api,row):
     """Advisory only: no exact candidate means no grant, receipt or merge."""
@@ -431,7 +445,7 @@ def missing_candidate_decision(api,row):
         result["reason"]="mergeability false or pending; no exact candidate"
     return result
 
-def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=None,clock=utc):
+def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=None,clock=utc,observe_only=False):
     """One transaction per invocation. Native caller must serialize target.
 
     An interrupted before-record holds the target until reconciled; it never
@@ -439,7 +453,8 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
     """
     validate_config(cfg,policy)
     require(api.root=="https://api.github.com/repos/"+REPO,"repository mismatch")
-    enabled=cfg["mode"]=="native"
+    require(not observe_only or writer is None,"read-only observation cannot have a writer")
+    enabled=cfg["mode"]=="native" and not observe_only
     require(not enabled or (writer is not None and callable(trust) and ident(run_id)
                             and ident(run_attempt)), "native caller not locally opted in")
     attempts,consumed=records(api,cfg)
@@ -453,7 +468,8 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
             trust()
             append(writer,api,cfg,{"kind":"after","key":before["key"],"state":"integrated","result":result})
         return {"state":"reconciled" if result["state"]=="integrated" else "hold",
-                "result":result,"retry_allowed":False}
+                "result":result,"retry_allowed":False,"snapshot":before["snapshot"],
+                "receipt":before["receipt"]}
     # Disabling advancement does not erase an unresolved existing attempt.
     ar,_=advancement.records(api,cfg,sys.modules[__name__])
     active_advance=any(v["stop"] is None and v["before"]["authorization"]["review_id"] not in consumed
@@ -463,7 +479,8 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
     if cfg.get("allow_clean_advance",False):
         advanced=advancement.cycle(api,policy,cfg,sys.modules[__name__],read_log,qa=qa,
                                    run_id=run_id,run_attempt=run_attempt,writer=writer,trust=trust,
-                                   clock=clock,attempts=attempts,consumed=consumed)
+                                   clock=clock,attempts=attempts,consumed=consumed,
+                                   **({"observe_only":True} if observe_only else {}))
         if advanced is not None:
             return advanced
     inventory=queue.inventory(api,[TARGET])
@@ -477,7 +494,8 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
                 if diagnostic is not None:
                     outcomes.append(diagnostic)
             continue
-        result=evaluate(api,row,policy,cfg,read_log,clock)
+        result=evaluate(api,row,policy,cfg,read_log,clock,
+                        **({"observe_only":True} if observe_only else {}))
         outcomes.append(result)
         if result["state"]!="shadow-pass":
             continue
@@ -549,7 +567,8 @@ def submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
     if (response.get("merged") is True and result["state"]=="integrated"
             and response.get("sha")==result["merge_commit"]):
         append(writer,api,cfg,{"kind":"after","key":key,"state":"integrated","result":result})
-        return {"state":"integrated","result":result,"retry_allowed":False}
+        return {"state":"integrated","result":result,"retry_allowed":False,
+                "snapshot":snapshot,"receipt":before["receipt"]}
     return {"state":"hold","result":result,"retry_allowed":False}
 
 class NoRedirect(HTTPRedirectHandler):
@@ -679,9 +698,12 @@ def scheduled_trust(api,cfg,env,event):
     trust_require("workflow_run" not in event,"trust-schedule-payload")
 
 REFRESH_MARKER = "tyr-integration-refresh:v1 "
+EXECUTE_MARKER = "tyr-integration-execute:v1 "
 REFRESH_LEASE = timedelta(hours=2)
 
-def refresh_comment(row,cfg,cid,now):
+def refresh_comment(row,cfg,cid,now,*,execute=False):
+    marker=EXECUTE_MARKER if execute else REFRESH_MARKER
+    intent="execute" if execute else "observe"
     control=cfg["authorization"]
     root="https://api.github.com/repos/"+REPO
     trust_require(isinstance(row,dict) and ident(row.get("id")) and row["id"]==cid
@@ -701,14 +723,14 @@ def refresh_comment(row,cfg,cid,now):
     app_id=None if app is None else app["id"]
     trust_require(app_id in control["allowed_app_ids"],"trust-refresh-transport")
     body=row.get("body")
-    trust_require(isinstance(body,str) and len(body)<=1000 and body.startswith(REFRESH_MARKER),
+    trust_require(isinstance(body,str) and len(body)<=1000 and body.startswith(marker),
                   "trust-refresh-command")
     try:
-        cmd=json.loads(body[len(REFRESH_MARKER):],object_pairs_hook=grants.unique)
+        cmd=json.loads(body[len(marker):],object_pairs_hook=grants.unique)
     except (ValueError,TypeError):
         raise TrustStop("trust-refresh-command") from None
     trust_require(isinstance(cmd,dict) and set(cmd)=={"intent","repository","issue_id","expires"}
-                  and cmd["intent"]=="observe" and cmd["repository"]==REPO
+                  and cmd["intent"]==intent and cmd["repository"]==REPO
                   and ident(cmd["issue_id"]) and cmd["issue_id"]==control["issue_id"],
                   "trust-refresh-command")
     try:
@@ -721,9 +743,18 @@ def refresh_comment(row,cfg,cid,now):
     return (cid,row["issue_url"],row["url"],body,row["created_at"],row["updated_at"],
             user["id"],user["type"],user["login"],row["author_association"],app_id)
 
-def refresh_trust(api,cfg,env,event,clock):
-    # A wakeup is not a grant. Never accept this event in native mode.
-    trust_require(cfg["mode"]=="shadow","trust-refresh-mode")
+def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
+    # Read-only wakeups never enter the native writer. Execute is a distinct
+    # request for a cycle, not a grant, and still requires local opt-in.
+    execute=cfg["mode"]=="native" and not observe_only
+    if execute:
+        trust_require(env.get("TYR_NATIVE_INTEGRATION_ENABLED")=="true"
+                      and isinstance(event.get("comment"),dict)
+                      and isinstance(event["comment"].get("body"),str)
+                      and event["comment"]["body"].startswith(EXECUTE_MARKER),
+                      "trust-refresh-mode")
+    else:
+        trust_require(env.get("TYR_NATIVE_INTEGRATION_ENABLED")!="true","trust-refresh-mode")
     trust_require(env.get("GITHUB_RUN_ATTEMPT")=="1","trust-refresh-replay")
     control=cfg["authorization"]
     trust_require(control.get("mode")=="issue-comment" and api.root=="https://api.github.com/repos/"+REPO,
@@ -740,7 +771,7 @@ def refresh_trust(api,cfg,env,event,clock):
     try:
         grants.issue_identity(api,control,api.root)
         live=api.get("/issues/comments/"+str(cid))
-        evidence=refresh_comment(live,cfg,cid,clock())
+        evidence=refresh_comment(live,cfg,cid,clock(),execute=execute)
         # The webhook selects the exact created command. Native fields, not
         # optional event decoration, determine actor/transport authorization.
         trust_require(comment.get("body")==evidence[3]
@@ -759,7 +790,7 @@ def refresh_trust(api,cfg,env,event,clock):
             trust_require((app is None and evidence[10] is None)
                           or (isinstance(app,dict) and ident(app.get("id")) and app["id"]==evidence[10]),
                           "trust-refresh-transport")
-        again=refresh_comment(api.get("/issues/comments/"+str(cid)),cfg,cid,clock())
+        again=refresh_comment(api.get("/issues/comments/"+str(cid)),cfg,cid,clock(),execute=execute)
         trust_require(again==evidence,"trust-refresh-comment")
         grants.issue_identity(api,control,api.root)
     except TrustStop:
@@ -770,7 +801,7 @@ def refresh_trust(api,cfg,env,event,clock):
                   "trust-live-main")
     return cid
 
-def trusted(api,cfg,env,event,*,clock=utc):
+def trusted(api,cfg,env,event,*,clock=utc,observe_only=False):
     trust_require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
                   and env.get("GITHUB_WORKFLOW_REF")==REPO+"/.github/workflows/"+cfg["caller"]+"@refs/heads/main"
                   and isinstance(env.get("GITHUB_SHA"),str)
@@ -794,7 +825,7 @@ def trusted(api,cfg,env,event,*,clock=utc):
     trust_require(isinstance(sender,dict) and ident(sender.get("id"))
                   and sender.get("login")==env.get("GITHUB_ACTOR"),"trust-webhook-sender")
     if kind=="issue_comment":
-        return refresh_trust(api,cfg,env,event,clock)
+        return refresh_trust(api,cfg,env,event,clock,observe_only=observe_only)
     if kind=="workflow_run":
         run=event.get("workflow_run",{})
         trust_require(isinstance(run,dict) and event.get("action")=="completed"
@@ -805,6 +836,91 @@ def trusted(api,cfg,env,event,*,clock=utc):
                 and run["head_repository"].get("full_name")==REPO,
                 "trust-ci-completion")
 
+def native_opt_in(cfg,env):
+    """The reviewed local pilot needs both the mode and literal job opt-in."""
+    enabled=env.get("TYR_NATIVE_INTEGRATION_ENABLED")=="true"
+    require((cfg["mode"]=="native")==enabled,"native mode/opt-in mismatch")
+    if enabled:
+        require(cfg["ledger"]=={"issue_number":48,"issue_id":6771650296,
+                                "writer_id":PILOT_LEDGER_WRITER,"app_ids":[PILOT_LEDGER_APP]}
+                and cfg["integrator_ids"]==[22598785]
+                and cfg["authorization"]=={"mode":"issue-comment","issue_number":48,
+                                          "issue_id":6771650296,"allowed_app_ids":[None,1144995]}
+                and cfg["allowed_paths"]==["docs/integration-shadow-pilot.md"]
+                and cfg["caller"]=="native-clean.yml" and cfg.get("allow_clean_advance") is True,
+                "native pilot scope/identity mismatch")
+    return enabled
+
+NATIVE_STATES=frozenset({"idle","shadow","hold","integrated","rejected","reconciled",
+                         "awaiting-advance","advance-observed","advance-stopped",
+                         "awaiting-fresh-ci","shadow-advance","shadow-derived","shadow-derived-pass"})
+RESULT_STATES=frozenset({"integrated","divergent","closed-unmerged","moved",
+                        "open-unresolved","unavailable","blocked","shadow-pass"})
+RECEIPT_IDS=("run_id","run_attempt","job_id","check_run_id","check_suite_id","workflow_id","app_id")
+
+def bounded_output(result,run_id,run_attempt):
+    """Project only validated, bounded decision/evidence fields; no grant prose."""
+    state=result.get("state") if isinstance(result,dict) else None
+    out={"state":state if isinstance(state,str) and state in NATIVE_STATES else "hold",
+         "run_id":run_id,"run_attempt":run_attempt}
+    def hashes(source,destination,names):
+        for key in names:
+            value=source.get(key)
+            if isinstance(value,str) and re.fullmatch(r"[0-9a-f]{40}",value):
+                destination[key]=value
+    def row(value):
+        if not isinstance(value,dict):
+            return {}
+        status=value.get("state")
+        projected={"state":status if isinstance(status,str) and status in RESULT_STATES else "hold"}
+        for k in ("pr","merged_by_id"):
+            if ident(value.get(k)):
+                projected[k]=value[k]
+        hashes(value,projected,("head","base","candidate","tree","merge_commit",
+                               "actual_tree","observed_head","target_tip"))
+        parents=value.get("actual_parents")
+        if isinstance(parents,list) and len(parents)==2 and all(
+                isinstance(p,str) and re.fullmatch(r"[0-9a-f]{40}",p) for p in parents):
+            projected["actual_parents"]=parents
+        if type(value.get("target_contains_merge")) is bool:
+            projected["target_contains_merge"]=value["target_contains_merge"]
+        snap=value.get("snapshot")
+        if isinstance(snap,dict):
+            try:
+                native.check_snapshot(snap,REPO,TARGET)
+                projected["snapshot"]={k:snap[k] for k in
+                    ("repository","target","pr","head","base","candidate","tree","scope","paths","policy")}
+                receipt=value.get("receipt")
+                if isinstance(receipt,dict):
+                    receipt=ordinary.validate_receipt(receipt,snap)
+                    projected["receipt"]={k:receipt[k] for k in RECEIPT_IDS if ident(receipt.get(k))}
+                    hashes(receipt,projected["receipt"],("workflow_blob","head","base","candidate","tree"))
+            except (ValueError,KeyError,TypeError,AttributeError):
+                projected["state"]="hold"
+        reason=value.get("reason")
+        if isinstance(reason,str) and reason in SAFE_REASONS | {"no current grant","grant already attempted",
+                "explicit QA obligations missing","required CI failed (verified exact candidate)"}:
+            projected["reason"]=reason
+        return projected
+    if isinstance(result,dict):
+        hashes(result,out,("head",))
+        key=result.get("key")
+        if isinstance(key,str) and re.fullmatch(r"[0-9a-f]{64}",key):
+            out["key"]=key
+        if result.get("retry_allowed") is False:
+            out["retry_allowed"]=False
+        if isinstance(result.get("result"),dict):
+            out["result"]=row(result["result"])
+        if isinstance(result.get("snapshot"),dict):
+            evidence=row(result)
+            for k in ("snapshot","receipt"):
+                if k in evidence:
+                    out[k]=evidence[k]
+        if isinstance(result.get("results"),list):
+            out["results"]=[row(v) for v in result["results"][:100]]
+            out["truncated"]=len(result["results"])>100
+    return out
+
 def main():
     p=argparse.ArgumentParser()
     for name in ("policy","executor","qa","output"):
@@ -812,38 +928,48 @@ def main():
     p.add_argument("--settings-mirror",help="Trusted local docs/repository-settings.md")
     args=p.parse_args()
     env=os.environ
-    revision=ordinary.sha(env["GITHUB_SHA"])
-    for path in (args.policy,args.executor,args.qa):
-        existing.verify_trusted_input(path,revision)
-    policy=integration_policy.load(args.policy)
-    markdown=None
-    if args.settings_mirror:
-        existing.verify_trusted_input(args.settings_mirror,revision)
-        markdown=Path(args.settings_mirror).read_text(encoding="utf-8")
-    cfg=config_from_mirror(json.loads(Path(args.executor).read_text()),policy,markdown)
-    pin=subprocess.check_output(["git","-C",str(Path(__file__).resolve().parent),
-                                 "rev-parse","HEAD"],text=True).strip()
-    require(pin==cfg["tooling_sha"],"tooling revision not pinned")
-    token=env["GITHUB_TOKEN"]
-    api=queue.API(REPO,token)
-    event=json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
-    def trust():
-        trusted(api,cfg,env,event)
-        require(cfg["mode"]!="native" or env.get("TYR_NATIVE_INTEGRATION_ENABLED")=="true",
-                "native mode not explicitly enabled")
-    trust()
-    def read_log(jid):
-        require(ident(jid),"invalid job log identity")
-        # gh handles native Actions log download redirect. No candidate code
-        # runs here; credentials only passed to the trusted CLI process.
-        child=dict(os.environ,GH_TOKEN=token)
-        return subprocess.check_output(["gh","api",f"repos/{REPO}/actions/jobs/{jid}/logs"],
-                                       env=child,timeout=60)
-    result=run_once(api,policy,cfg,read_log,qa=json.loads(Path(args.qa).read_text()),
-                    run_id=int(env["GITHUB_RUN_ID"]),run_attempt=int(env["GITHUB_RUN_ATTEMPT"]),
-                    writer=NativeWriter(api) if cfg["mode"]=="native" else None,trust=trust)
-    Path(args.output).write_text(json.dumps(result,indent=2)+"\n")
-    print("Native singleton:",result["state"])
+    try:
+        revision=ordinary.sha(env["GITHUB_SHA"])
+        for path in (args.policy,args.executor,args.qa):
+            existing.verify_trusted_input(path,revision)
+        policy=integration_policy.load(args.policy)
+        markdown=None
+        if args.settings_mirror:
+            existing.verify_trusted_input(args.settings_mirror,revision)
+            markdown=Path(args.settings_mirror).read_text(encoding="utf-8")
+        cfg=config_from_mirror(json.loads(Path(args.executor).read_text()),policy,markdown)
+        pin=subprocess.check_output(["git","-C",str(Path(__file__).resolve().parent),
+                                     "rev-parse","HEAD"],text=True,timeout=15).strip()
+        require(pin==cfg["tooling_sha"],"tooling revision not pinned")
+        enabled=native_opt_in(cfg,env)
+        require(not enabled or markdown is not None,"native pilot requires settings mirror")
+        token=env["GITHUB_TOKEN"]
+        api=queue.API(REPO,token)
+        event=json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+        def trust():
+            native_opt_in(cfg,env)
+            wakeup=trusted(api,cfg,env,event)
+            if wakeup is not None:
+                print("Tyr native execute: authenticated comment "+str(wakeup))
+        trust()
+        if enabled:
+            baseline(api,cfg)
+        def read_log(jid):
+            return read_native_log(REPO,token,jid,ordinary.MAX_LOG)
+        run_id=context_id(env,"GITHUB_RUN_ID")
+        run_attempt=context_id(env,"GITHUB_RUN_ATTEMPT")
+        result=run_once(api,policy,cfg,read_log,qa=json.loads(Path(args.qa).read_text()),
+                        run_id=run_id,run_attempt=run_attempt,
+                        writer=NativeWriter(api) if enabled else None,trust=trust)
+        projected=bounded_output(result,run_id,run_attempt)
+        line=json.dumps(projected,sort_keys=True,separators=(",",":"))
+        Path(args.output).write_text(line+"\n",encoding="utf-8")
+        print("Tyr native decision: "+line)
+        return 1 if projected["state"] in ("hold","rejected") else 0
+    except (ValueError,KeyError,TypeError,AttributeError,RuntimeError,OSError,subprocess.SubprocessError):
+        # No raw API response, command body, grant, token, or exception traceback.
+        print("Tyr native decision: HOLD startup-or-controller-evidence")
+        return 1
 
 if __name__=="__main__":
-    main()
+    sys.exit(main())
