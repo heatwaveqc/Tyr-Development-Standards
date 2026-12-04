@@ -173,7 +173,7 @@ def summary_probe(rows, label, operation):
         return result
     except ProbeHold as exc:
         code=str(exc)
-        if not re.fullmatch(r"(?:baseline-config|repository|branch|effective-rules|ruleset-detail)-(?:http-[0-9]{1,3}|validation-hold)|job-log-(?:timeout|transport-failed|size-limit)",code):
+        if not re.fullmatch(r"(?:baseline-config|repository|branch|effective-rules|ruleset-detail)-(?:http-[0-9]{1,3}|validation-hold)|job-log-(?:timeout|transport-failed|size-limit)|trust-(?:context|live-main|trigger|payload|webhook-repository|webhook-sender|ci-completion|schedule-(?:context|repository|workflow|run|actor|payload|readback))",code):
             code="diagnostic-hold"
         rows.append((label,"HOLD: "+code))
         return None
@@ -182,7 +182,7 @@ def summary_probe(rows, label, operation):
         rows.append((label,"HOLD: observation-failed"))
         return None
 
-def exact_head(row):
+def exact_snapshot(row):
     snap=row.get("snapshot")
     if not isinstance(snap,dict):
         return "unverified"
@@ -195,7 +195,45 @@ def exact_head(row):
                    for k in ("scope","paths","policy"))
             or ("head" in row and row["head"]!=snap["head"])):
         return "invalid snapshot"
-    return snap["head"]
+    fields=("repository","target","pr","head","base","candidate","tree","scope","paths","policy")
+    if set(snap)!=set(fields):
+        return "invalid snapshot"
+    return {key:snap[key] for key in fields}
+
+def exact_head(row):
+    snap=exact_snapshot(row)
+    return snap["head"] if isinstance(snap,dict) else snap
+
+def decisions(result):
+    """Single sanitized projection for both summary and connector-visible logs."""
+    if not isinstance(result,dict) or result.get("state")!="shadow":
+        return []
+    rows=result.get("results",[])
+    if not isinstance(rows,list):
+        return []
+    out=[]
+    for row in rows[:100]:
+        if not isinstance(row,dict):
+            continue
+        n=row.get("pr")
+        if type(n) is not int or not 0<n<2**53:
+            continue
+        snap=exact_snapshot(row)
+        reason=row.get("reason","")
+        # Existing evaluator reports bounded locally generated reasons. Restrict
+        # characters and length; never copy authorization, review or logs.
+        if not isinstance(reason,str) or len(reason)>200 or not re.fullmatch(r"[A-Za-z0-9 .,:;()/_-]*",reason):
+            reason="See controller evidence"
+        decision=row.get("state")
+        out.append({"pr":n,"head":snap["head"] if isinstance(snap,dict) else snap,
+                    "decision":decision if decision in ("shadow-pass","blocked") else "hold",
+                    "reason":reason,
+                    "snapshot":snap if isinstance(snap,dict) else None})
+    return out
+
+def decision_lines(result):
+    return ["Tyr Shadow decision: "+json.dumps(row,sort_keys=True,separators=(",",":"))
+            for row in decisions(result)]
 
 def report(rows, result):
     out=["# Tyr Shadow — read-only observation","","No merge, ref, dispatch or issue write capability.",
@@ -211,23 +249,14 @@ def report(rows, result):
     if state not in allowed:
         return "\n".join(out)+"\n"
     if state=="shadow":
-        decisions=result.get("results",[])
+        projected=decisions(result)
         out.extend(["","| PR | Exact head | Decision | Reason |","|---|---|---|---|"])
-        for row in decisions[:100]:
-            n=row.get("pr")
-            head=None
-            decision=row.get("state")
-            if type(n) is not int or n<=0:
-                continue
-            head=exact_head(row)
-            # Reasons come from the local evaluator; limit to plain safe text.
-            reason=row.get("reason","")
-            if not isinstance(reason,str) or len(reason)>200 or not re.fullmatch(r"[A-Za-z0-9 .,:;()/_-]*",reason):
-                reason="See controller evidence"
-            out.append(f"| #{n} | {head} | "
-                       f"{decision if decision in ('shadow-pass','blocked') else 'hold'} | {reason} |")
-        if not decisions:
+        for row in projected:
+            out.append(f"| #{row['pr']} | {row['head']} | {row['decision']} | {row['reason']} |")
+        if not projected:
             out.append("| — | — | No exact ready candidate | — |")
+        out.extend(["","Exact candidate bindings:",""])
+        out.extend("- "+line for line in decision_lines(result))
     return "\n".join(out)+"\n"
 
 def main():
@@ -267,7 +296,10 @@ def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     rows=[]
     def trust():
-        clean.trusted(api,cfg,os.environ,event)
+        try:
+            clean.trusted(api,cfg,os.environ,event)
+        except clean.TrustStop as exc:
+            raise ProbeHold(str(exc)) from None
         return True
     def read_log(jid):
         return read_native_log(clean.REPO,token,jid,ordinary.MAX_LOG)
@@ -296,6 +328,8 @@ def main():
         f.write(report(rows,result))
     for label,state in rows:
         print("Tyr Shadow diagnostic: "+label+" — "+state)
+    for line in decision_lines(result):
+        print(line)
     print("Controller execution is not positive candidate acceptance.")
     return 0 if (all(state=="PASS" for _,state in rows) and result is not None
                  and result.get("state")=="shadow") else 1

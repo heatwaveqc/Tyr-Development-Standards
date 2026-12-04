@@ -298,5 +298,80 @@ class ControllerTests(unittest.TestCase):
         c["updated_at"]="2026-12-03T16:11:00Z"
         with self.assertRaises(ValueError): m.records(self.api,self.cfg)
 
+
+class TriggerTrustTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg=configuration()
+        self.cfg["caller"]="native-clean.yml"
+        self.api=API()
+        self.repo={"id":1469500330,"full_name":m.REPO,"default_branch":"main"}
+        self.actor={"id":22598785,"login":"heatwaveqc"}
+        self.workflow={"id":440036379,"path":".github/workflows/native-clean.yml","state":"active"}
+        self.run={"id":47200427830,"run_attempt":1,"event":"schedule","head_branch":"main",
+                  "head_sha":BASE,"path":self.workflow["path"],"workflow_id":self.workflow["id"],
+                  "status":"in_progress","repository":dict(self.repo),"head_repository":dict(self.repo),
+                  "actor":dict(self.actor),"triggering_actor":dict(self.actor)}
+        self.api.responses={"/git/ref/heads/main":{"object":{"sha":BASE}},
+                            "":self.repo,"/actions/workflows/native-clean.yml":self.workflow,
+                            "/actions/runs/47200427830":self.run}
+        self.env={"GITHUB_REPOSITORY":m.REPO,"GITHUB_REF":"refs/heads/main",
+                  "GITHUB_WORKFLOW_REF":m.REPO+"/.github/workflows/native-clean.yml@refs/heads/main",
+                  "GITHUB_SHA":BASE,"GITHUB_EVENT_NAME":"schedule",
+                  "GITHUB_RUN_ID":"47200427830","GITHUB_RUN_ATTEMPT":"1",
+                  "GITHUB_REPOSITORY_ID":"1469500330","GITHUB_ACTOR_ID":"22598785",
+                  "GITHUB_ACTOR":"heatwaveqc","GITHUB_TRIGGERING_ACTOR":"heatwaveqc"}
+    def trust(self,event=None,env=None):
+        return m.trusted(self.api,self.cfg,self.env if env is None else env,{} if event is None else event)
+    def test_minimal_schedule_and_visible_identity(self):
+        self.trust()
+        self.trust({"schedule":m.SCHEDULE,"repository":self.repo,"sender":self.actor})
+    def test_schedule_wrong_context(self):
+        for key,value in (("GITHUB_REPOSITORY","other/repo"),("GITHUB_REF","refs/heads/feature/x"),
+                          ("GITHUB_WORKFLOW_REF","other"),("GITHUB_SHA","f"*40),
+                          ("GITHUB_EVENT_NAME","push"),("GITHUB_RUN_ID","0"),
+                          ("GITHUB_RUN_ATTEMPT","2"),("GITHUB_REPOSITORY_ID","1"),
+                          ("GITHUB_ACTOR_ID","1"),("GITHUB_ACTOR","other"),
+                          ("GITHUB_TRIGGERING_ACTOR","other")):
+            with self.subTest(key=key),self.assertRaises(m.TrustStop):
+                self.trust(env=dict(self.env,**{key:value}))
+    def test_schedule_native_run_mismatch(self):
+        for key,value in (("id",1),("run_attempt",2),("event","workflow_dispatch"),
+                          ("head_branch","feature/x"),("head_sha","f"*40),
+                          ("path","wrong"),("workflow_id",1),("status","completed"),
+                          ("repository",{"id":1,"full_name":m.REPO}),
+                          ("head_repository",{"id":1469500330,"full_name":"other/repo"}),
+                          ("actor",{"id":1,"login":"heatwaveqc"}),
+                          ("triggering_actor",{"id":1,"login":"heatwaveqc"})):
+            old=self.run[key]
+            self.run[key]=value
+            with self.subTest(key=key),self.assertRaises(m.TrustStop):
+                self.trust()
+            self.run[key]=old
+        self.workflow["state"]="disabled_manually"
+        with self.assertRaisesRegex(m.TrustStop,"trust-schedule-workflow"):
+            self.trust()
+    def test_schedule_visible_payload_contradictions(self):
+        for event in ({"schedule":"0 0 * * *"},{"repository":None},
+                      {"repository":dict(self.repo,id=1)},{"sender":None},
+                      {"sender":dict(self.actor,id=1)},{"ref":"refs/heads/other"},
+                      {"sha":"f"*40},{"after":"f"*40},{"event":"push"},{"workflow_run":{}}):
+            with self.subTest(event=event),self.assertRaisesRegex(m.TrustStop,"trust-schedule-payload"):
+                self.trust(event)
+    def test_manual_and_ci_webhook_still_require_original_identity(self):
+        manual=dict(self.env,GITHUB_EVENT_NAME="workflow_dispatch")
+        event={"repository":self.repo,"sender":self.actor}
+        self.trust(event,manual)
+        with self.assertRaisesRegex(m.TrustStop,"trust-webhook-repository"):
+            self.trust({},manual)
+        with self.assertRaisesRegex(m.TrustStop,"trust-webhook-sender"):
+            self.trust(dict(event,sender={"id":1,"login":"other"}),manual)
+        completion=dict(self.env,GITHUB_EVENT_NAME="workflow_run")
+        event=dict(event,action="completed",workflow_run={"status":"completed","event":"pull_request",
+                    "path":m.ordinary.PATH,"head_repository":self.repo})
+        self.trust(event,completion)
+        event["workflow_run"]["head_repository"]={"full_name":"other/repo"}
+        with self.assertRaisesRegex(m.TrustStop,"trust-ci-completion"):
+            self.trust(event,completion)
+
 if __name__=="__main__":
     unittest.main()
