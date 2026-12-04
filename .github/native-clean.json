@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "mode": "shadow",
+  "mode": "native",
   "repository": "heatwaveqc/Tyr-Development-Standards",
   "target": "main",
-  "tooling_sha": "a57df97b9aa397d34d2b5c7443d34005da0ca913",
+  "tooling_sha": "bc51024d3ec87112e860ba646e767fc2e5bd2b62",
   "caller": "native-clean.yml",
   "candidate_workflow_blob": "d8e85f46a2275e2b8fd0673ebffefc7cb4715952",
   "allowed_paths": [
@@ -68,10 +68,9 @@
   "ledger": {
     "issue_number": 48,
     "issue_id": 6771650296,
-    "writer_id": 22598785,
+    "writer_id": 41898282,
     "app_ids": [
-      null,
-      1144995
+      15368
     ]
   },
   "allow_clean_advance": true

@@ -76,6 +76,18 @@ class AdvanceControllerTests(unittest.TestCase):
     def observed(self):
         self.assertEqual(self.run_once()["state"],"awaiting-advance")
         self.assertEqual(self.run_once()["state"],"advance-observed")
+    def test_native_config_read_only_advance_never_writes(self):
+        self.plan.return_value=dict(self.plan.return_value,
+                                    queue_evidence={"paths_digest":"1"*64,"path_count":0})
+        result=clean.run_once(self.api,POLICY,self.cfg,lambda _:b"",qa={"#48":[]},
+                              run_id=70,run_attempt=1,observe_only=True)
+        self.assertEqual(result["state"],"shadow-advance")
+        self.assertTrue(self.plan.call_args.kwargs["observe_only"])
+        self.assertEqual(self.api.responses["/issues/48/comments"],[])
+        self.assertEqual(self.writer.updates,[])
+        self.assertEqual(self.writer.dispatches,[])
+        self.assertEqual(self.writer.calls,[])
+
     def test_one_advance_dispatch_and_exact_merge(self):
         self.observed()
         self.assertEqual(self.writer.updates,[(9,SNAP["head"])])

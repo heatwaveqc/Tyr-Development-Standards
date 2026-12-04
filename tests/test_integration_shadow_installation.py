@@ -1,6 +1,7 @@
 import importlib.util
 import copy
 import json
+import re
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -17,13 +18,13 @@ shadow=importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(shadow)
 
 class ShadowInstallationTests(unittest.TestCase):
-    def test_pins_and_no_write_permissions(self):
+    def test_pins_and_separate_read_only_and_native_permissions(self):
         cfg=json.loads((ROOT/".github/native-clean.json").read_text())
         policy=json.loads((ROOT/".github/integration-policy.json").read_text())
         caller=(ROOT/".github/workflows/native-clean.yml").read_text()
-        self.assertEqual(cfg["mode"],"shadow")
+        self.assertEqual(cfg["mode"],"native")
         self.assertIs(cfg["allow_clean_advance"],True)
-        self.assertEqual(cfg["mode"],"shadow")
+        self.assertEqual(cfg["mode"],"native")
         self.assertNotIn("allow_merge_commit",cfg["baseline"])
         self.assertNotIn("merge_setting_receipt",cfg["baseline"])
         mirror=(ROOT/"docs/repository-settings.md").read_text(encoding="utf-8")
@@ -50,11 +51,39 @@ class ShadowInstallationTests(unittest.TestCase):
         revocation=(ROOT/".github/workflows/grant-revocation.yml").read_text()
         self.assertIn("cron: '5,35 * * * *'",revocation)
         self.assertNotIn("tyr-integration-refresh:v1 ",revocation)
-        self.assertNotIn(": write",caller)
+        header, jobs=caller.split("jobs:\n",1)
+        observe, native_job=jobs.split("  native:\n",1)
+        self.assertIn("permissions: {}",header)
+        self.assertNotIn(": write",header)
+        self.assertNotIn(": write",observe)
+        self.assertNotIn("TYR_NATIVE_INTEGRATION_ENABLED",observe)
+        self.assertIn("github.event_name == 'issue_comment'",observe)
+        self.assertIn("integration_shadow_report.py",observe)
+        self.assertNotIn("tyr-integration-execute:v1 ",observe)
+        self.assertNotIn("tyr-integration-refresh:v1 ",native_job)
+        self.assertIn("tyr-integration-execute:v1 ",native_job)
+        self.assertIn("TYR_NATIVE_INTEGRATION_ENABLED: 'true'",native_job)
+        self.assertEqual(set(re.findall(r"(?m)^      ([a-z-]+): write$",native_job)),
+                         {"contents","pull-requests","issues","actions"})
+        self.assertIn("checks: read",native_job)
+        self.assertIn("tooling/scripts/integration_native_clean.py",native_job)
+        self.assertIn("--settings-mirror local/docs/repository-settings.md",native_job)
+        self.assertEqual(cfg["ledger"],{"issue_number":48,"issue_id":6771650296,
+                                        "writer_id":41898282,"app_ids":[15368]})
+        self.assertEqual(cfg["integrator_ids"],[22598785])
+        self.assertEqual(cfg["authorization"]["allowed_app_ids"],[None,1144995])
+        self.assertTrue(clean.native_opt_in(projected,{"TYR_NATIVE_INTEGRATION_ENABLED":"true"}))
         self.assertNotIn("write-all",caller)
         self.assertNotIn("secrets.",caller)
-        self.assertEqual(caller.count("persist-credentials: false"),2)
-        self.assertIn("cancel-in-progress: false",caller)
+        self.assertNotIn("pull_request_target:",caller)
+        for job in (observe,native_job):
+            self.assertEqual(job.count("persist-credentials: false"),2)
+            self.assertIn("ref: '"+cfg["tooling_sha"]+"'",job)
+            self.assertIn("ref: ${{ github.sha }}",job)
+            self.assertIn("group: tyr-native-integration-main",job)
+            self.assertIn("cancel-in-progress: false",job)
+            self.assertNotIn("github.event.pull_request.head",job)
+            self.assertNotIn("github.event.workflow_run.head_sha",job)
         self.assertEqual(json.loads((ROOT/".github/integration-qa.json").read_text()),{"#48":[]})
     def test_diagnostic_failure_is_sanitized(self):
         rows=[]
