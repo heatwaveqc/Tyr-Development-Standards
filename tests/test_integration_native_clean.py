@@ -289,6 +289,68 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(self.run_once()["state"],"shadow")
         self.assertEqual(self.writer.calls,[])
         self.assertEqual(self.api.responses["/issues/48/comments"],[])
+    def missing_fixture(self):
+        repo={"full_name":m.REPO}
+        handoff={"schema":1,"head":HEAD,"target":"main","writer":"fixture",
+                 "depends_on":[],"acceptance":"#48","scope":"docs"}
+        row={"pr":75,"target":"main","head":HEAD,"base_sha":BASE,"draft":False,
+             "labels":[m.queue.READY],"handoff":handoff}
+        pr={"number":75,"state":"open","draft":False,"labels":[{"name":m.queue.READY}],
+            "head":{"sha":HEAD,"repo":repo},"base":{"sha":"f"*40,"ref":"main","repo":repo},
+            "mergeable":True,"mergeable_state":"behind",
+            "body":"<!-- tyr-integration\n"+json.dumps(handoff)+"\n-->"}
+        self.api.responses["/pulls/75"]=pr
+        self.api.responses["/git/ref/heads/main"]={"object":{"sha":BASE}}
+        return row,pr
+    def test_shadow_reports_ready_stale_candidate_without_authority(self):
+        self.cfg["mode"]="shadow"
+        row,_=self.missing_fixture()
+        with patch.object(m.queue,"inventory",return_value={"rows":[row]}), \
+             patch.object(m,"evaluate") as evaluate, \
+             patch.object(m.existing,"authorization") as auth:
+            result=self.run_once()
+        self.assertEqual(result,{"state":"shadow","results":[{"pr":75,"state":"blocked",
+                         "reason":"base snapshot stale; no verified current prospective merge"}]})
+        evaluate.assert_not_called()
+        auth.assert_not_called()
+        self.assertEqual(self.writer.calls,[])
+        self.assertEqual(self.api.responses["/issues/48/comments"],[])
+    def test_missing_candidate_distinguishes_missing_and_moved(self):
+        row,pr=self.missing_fixture()
+        pr["base"]["sha"]=BASE
+        self.assertEqual(m.missing_candidate_decision(self.api,row)["reason"],
+                         "no verified current prospective merge")
+        pr["mergeable"]=None
+        self.assertEqual(m.missing_candidate_decision(self.api,row)["reason"],
+                         "mergeability false or pending; no exact candidate")
+        self.api.responses["/git/ref/heads/main"]["object"]["sha"]="e"*40
+        self.assertEqual(m.missing_candidate_decision(self.api,row)["reason"],
+                         "target moved during inventory; no exact candidate")
+        pr["head"]["sha"]="e"*40
+        self.assertEqual(m.missing_candidate_decision(self.api,row)["reason"],
+                         "PR changed during inventory; no exact candidate")
+    def test_missing_candidate_excludes_draft_unready_foreign_and_native(self):
+        row,pr=self.missing_fixture()
+        for changed in (dict(row,draft=True),dict(row,labels=[]),dict(row,handoff=None),
+                        dict(row,target="other")):
+            self.assertIsNone(m.missing_candidate_decision(self.api,changed))
+        pr["head"]["repo"]={"full_name":"other/repo"}
+        self.assertIsNone(m.missing_candidate_decision(self.api,row))
+        with patch.object(m.queue,"inventory",return_value={"rows":[row]}), \
+             patch.object(m,"missing_candidate_decision") as diagnostic, \
+             patch.object(m,"evaluate") as evaluate:
+            self.assertEqual(self.run_once(),{"state":"idle","results":[]})
+        diagnostic.assert_not_called()
+        evaluate.assert_not_called()
+        self.assertEqual(self.writer.calls,[])
+    def test_missing_candidate_does_not_hide_other_ready_candidate(self):
+        self.cfg["mode"]="shadow"
+        row,_=self.missing_fixture()
+        with patch.object(m.queue,"inventory",return_value={"rows":[row,ROW]}), \
+             patch.object(m,"evaluate",return_value=copy.deepcopy(PASS)) as evaluate:
+            result=self.run_once()
+        self.assertEqual([r["state"] for r in result["results"]],["blocked","shadow-pass"])
+        evaluate.assert_called_once()
     def test_revocation_before_submission(self):
         with patch.object(m.queue,"inventory",return_value={"rows":[ROW]}), \
              patch.object(m,"evaluate",return_value=copy.deepcopy(PASS)), \
