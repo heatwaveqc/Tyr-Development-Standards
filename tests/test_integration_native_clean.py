@@ -459,6 +459,107 @@ class TriggerTrustTests(unittest.TestCase):
                       {"sha":"f"*40},{"after":"f"*40},{"event":"push"},{"workflow_run":{}}):
             with self.subTest(event=event),self.assertRaisesRegex(m.TrustStop,"trust-schedule-payload"):
                 self.trust(event)
+    def refresh_fixture(self):
+        from datetime import datetime, timezone
+        self.now=datetime(2026,12,4,16,0,tzinfo=timezone.utc)
+        self.cfg["integrator_ids"]=[self.actor["id"]]
+        self.cfg["authorization"]["allowed_app_ids"]=[None,1144995]
+        root=self.api.root
+        issue={"number":48,"id":100,"repository_url":root,"url":root+"/issues/48",
+               "state":"open","comments":1}
+        user=dict(self.actor,type="User")
+        cmd={"intent":"observe","repository":m.REPO,"issue_id":100,
+             "expires":"2026-12-04T17:00:00Z"}
+        comment={"id":90,"issue_url":issue["url"],"url":root+"/issues/comments/90",
+                 "body":m.REFRESH_MARKER+json.dumps(cmd),"user":user,"author_association":"OWNER",
+                 "performed_via_github_app":{"id":1144995,"client_id":"irrelevant"},
+                 "created_at":"2026-12-04T15:30:00Z","updated_at":"2026-12-04T15:30:00Z"}
+        self.api.responses.update({"/issues/48":issue,"/issues/comments/90":comment})
+        event={"action":"created","issue":copy.deepcopy(issue),"comment":copy.deepcopy(comment),
+               "repository":self.repo,"sender":user}
+        env=dict(self.env,GITHUB_EVENT_NAME="issue_comment")
+        return env,event,comment,cmd
+    def refresh(self,env,event):
+        return m.trusted(self.api,self.cfg,env,event,clock=lambda:self.now)
+    def test_agent_refresh_valid_native_command_and_optional_metadata(self):
+        env,event,comment,_=self.refresh_fixture()
+        del event["comment"]["performed_via_github_app"]
+        self.assertEqual(self.refresh(env,event),90)
+        event["comment"]["performed_via_github_app"]={"id":1144995}
+        self.assertEqual(self.refresh(env,event),90)
+        # A second independently delivered read-only wakeup can observe again.
+        self.assertEqual(self.refresh(dict(env,GITHUB_RUN_ID="123456"),event),90)
+        with self.assertRaisesRegex(m.TrustStop,"trust-refresh-replay"):
+            self.refresh(dict(env,GITHUB_RUN_ATTEMPT="2"),event)
+    def test_refresh_rejects_wrong_event_issue_mode_or_stale_main(self):
+        env,event,_,_=self.refresh_fixture()
+        for altered in (dict(event,action="edited"),dict(event,issue=dict(event["issue"],id=101)),
+                        dict(event,issue=dict(event["issue"],number=49)),
+                        dict(event,issue=dict(event["issue"],pull_request={})),
+                        dict(event,repository=dict(self.repo,full_name="other/repo"))):
+            with self.subTest(altered=altered),self.assertRaises(m.TrustStop):
+                self.refresh(env,altered)
+        self.cfg["mode"]="native"
+        with self.assertRaisesRegex(m.TrustStop,"trust-refresh-mode"):
+            self.refresh(env,event)
+        self.cfg["mode"]="shadow"
+        self.api.responses["/git/ref/heads/main"]["object"]["sha"]="f"*40
+        with self.assertRaisesRegex(m.TrustStop,"trust-live-main"):
+            self.refresh(env,event)
+    def test_refresh_rejects_unauthorized_actor_transport_and_edited_body(self):
+        env,event,comment,_=self.refresh_fixture()
+        for key,value in (("user",dict(comment["user"],id=99)),("user",dict(comment["user"],type="Bot")),
+                          ("author_association","NONE"),("performed_via_github_app",{"id":999}),
+                          ("performed_via_github_app",{"id":True}),
+                          ("updated_at","2026-12-04T15:31:00Z"),
+                          ("issue_url",self.api.root+"/issues/49")):
+            old=comment[key];comment[key]=value
+            with self.subTest(key=key),self.assertRaises(m.TrustStop):
+                self.refresh(env,event)
+            comment[key]=old
+        app=comment.pop("performed_via_github_app")
+        with self.assertRaisesRegex(m.TrustStop,"trust-refresh-transport"):
+            self.refresh(env,event)
+        comment["performed_via_github_app"]=app
+        event["comment"]["body"]+=" "
+        with self.assertRaisesRegex(m.TrustStop,"trust-refresh-event"):
+            self.refresh(env,event)
+    def test_refresh_rejects_expired_malformed_irrelevant_or_authority_command(self):
+        env,event,comment,cmd=self.refresh_fixture()
+        for body in ("ordinary discussion",m.REFRESH_MARKER+"{",
+                     m.REFRESH_MARKER+json.dumps(dict(cmd,intent="merge")),
+                     m.REFRESH_MARKER+json.dumps(dict(cmd,ref="main")),
+                     m.REFRESH_MARKER+json.dumps(dict(cmd,expires="2026-12-04T16:00:00Z")),
+                     m.REFRESH_MARKER+json.dumps(dict(cmd,expires="2026-12-04T18:00:00Z")),
+                     m.REFRESH_MARKER+'{"intent":"observe","intent":"observe"}',
+                     m.grants.MARKER+json.dumps(cmd)):
+            comment["body"]=body
+            event["comment"]["body"]=body
+            with self.subTest(body=body),self.assertRaises(m.TrustStop):
+                self.refresh(env,event)
+    def test_refresh_rechecks_live_comment_and_main(self):
+        env,event,comment,_=self.refresh_fixture()
+        get=self.api.get
+        calls=0
+        def changed(path):
+            nonlocal calls
+            row=get(path)
+            if path=="/issues/comments/90":
+                calls+=1
+                if calls==2:
+                    row["body"]+=" "
+            return row
+        with patch.object(self.api,"get",side_effect=changed):
+            with self.assertRaisesRegex(m.TrustStop,"trust-refresh-comment"):
+                self.refresh(env,event)
+        def moved(path):
+            row=get(path)
+            if path=="/issues/comments/90":
+                self.api.responses["/git/ref/heads/main"]["object"]["sha"]="f"*40
+            return row
+        with patch.object(self.api,"get",side_effect=moved):
+            with self.assertRaisesRegex(m.TrustStop,"trust-live-main"):
+                self.refresh(env,event)
     def test_manual_and_ci_webhook_still_require_original_identity(self):
         manual=dict(self.env,GITHUB_EVENT_NAME="workflow_dispatch")
         event={"repository":self.repo,"sender":self.actor}

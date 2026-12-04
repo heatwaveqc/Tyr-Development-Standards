@@ -109,7 +109,9 @@ Verify each new accumulated baseline independently before promotion.
 
 Run read-only inventory on a modest schedule and selected meaningful events;
 provide manual refresh. Coalesce event bursts without canceling in-flight
-useful work. Metadata-only changes on non-default branches may need a trusted
+useful work.
+
+Owner decision 2026-12-04 (#48): for integration/queue consolidation and nightly maintenance, prefer relevant event-driven execution, an authenticated bounded agent/operator refresh command when supported, manual dispatch, and independent daily routine reconciliation. An on-demand observation is never authority to merge, advance, build, release, delete, or change settings. Retain tighter schedules for active QA or time-sensitive controls (grant revocation retains its 30-minute fallback); change installed cadence only through reviewed adoption after acceptance. Use existing trusted default-branch, immutable tooling, concurrency and exact evidence gates. Duplicate read-only observations may coalesce or repeat harmlessly; do not introduce a write-capable replay ledger solely to deduplicate observations. Deduplicate actual attempted integration snapshots using the existing execution contract. Metadata-only changes on non-default branches may need a trusted
 no-checkout signal on that branch, or a separately authorized refresh command.
 Filter event source, repository and workflow; do not interpret successful
 skipped runs as inventories. Require the real upstream artifact before
