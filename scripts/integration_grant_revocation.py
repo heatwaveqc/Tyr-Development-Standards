@@ -76,6 +76,47 @@ def app_id(row):
     require(app is None or isinstance(app,dict) and ident(app.get("id")),"invalid transport")
     return None if app is None else app["id"]
 
+def comment_evidence(row):
+    """Compare stable native identity and exact command bytes, not API decoration.
+
+    Preserve missing vs null vs malformed transport, typed IDs, and all
+    security-critical fields. Validation of request/target/checkpoint authority
+    remains separate. For ordinary comments preserve the same evidence and
+    inventory membership without imposing grant-specific author requirements.
+    """
+    require(isinstance(row,dict),"invalid comment evidence")
+    evidence={k:row[k] for k in ("id","issue_url","url","body","created_at",
+                                "updated_at","author_association") if k in row}
+    for key,fields in (("user",("id","type","login")),
+                       ("performed_via_github_app",("id",))):
+        if key in row:
+            value=row[key]
+            evidence[key]=({k:value[k] for k in fields if k in value}
+                           if isinstance(value,dict) else value)
+    # Canonical JSON distinguishes literal booleans from numeric IDs. Keep
+    # the full raw body (not normalized JSON) in this in-memory comparison.
+    return grants.canonical(evidence)
+
+def same_comment(left,right):
+    return comment_evidence(left)==comment_evidence(right)
+
+def same_inventory(left,right):
+    return set(left)==set(right) and all(same_comment(left[k],right[k]) for k in left)
+
+FAILURES=(ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError)
+
+class StageStop(ValueError):
+    """Only fixed local stage codes; never carry response bodies."""
+    def __init__(self,stage):
+        super().__init__("revocation observation held")
+        self.stage=stage
+
+def observe(stage,fn):
+    try:
+        return fn()
+    except FAILURES:
+        raise StageStop(stage) from None
+
 def request(row,cfg,ids,now):
     issued=location(row)
     user=row.get("user") or {}
@@ -160,15 +201,17 @@ def result(state,attempt=None):
     return out
 
 def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
-    cfg,ids=config(raw)
-    trust()
-    rows=inventory(api,cfg)
+    cfg,ids=observe("control-config",lambda:config(raw))
+    observe("initial-trust",trust)
+    rows=observe("initial-inventory",lambda:inventory(api,cfg))
     attempts={}
-    for row in rows.values():
-        a=checkpoint_data(row)
-        if a is not None:
-            require(a["grant_id"] not in attempts,"duplicate revocation checkpoint")
-            attempts[a["grant_id"]]=a
+    def read_attempts():
+        for row in rows.values():
+            a=checkpoint_data(row)
+            if a is not None:
+                require(a["grant_id"] not in attempts,"duplicate revocation checkpoint")
+                attempts[a["grant_id"]]=a
+    observe("attempt-inventory",read_attempts)
     last={"state":"idle"}
     for rid,row in sorted(rows.items()):
         if request_id is not None and rid!=request_id:
@@ -182,7 +225,10 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
             continue
         cid=a["grant_id"]
         if cid not in rows:
-            last=result("absent-confirmed" if absent(api,cfg,cid) else "hold-absence-unknown",a)
+            try:
+                last=result("absent-confirmed" if absent(api,cfg,cid) else "hold-absence-unknown",a)
+            except FAILURES:
+                last=dict(result("hold-absence-unknown",a),stage="absence-readback")
             continue
         if cid in attempts:
             # Even a fresh request cannot blindly retry a prior ambiguous
@@ -197,28 +243,50 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
             continue
         # Before durable attempt, verify both exact native comments, complete
         # inventory and current trusted main. No mutation on mismatch.
-        trust()
-        require(inventory(api,cfg)==rows and direct(api,rid)==row
-                and direct(api,cid)==grant and request(row,cfg,ids,clock())==a,
-                "revocation inputs changed")
-        target(grant,a,cfg,ids,clock())
+        stage="pre-attempt-trust"
+        try:
+            trust()
+            stage="pre-attempt-inventory"
+            require(same_inventory(inventory(api,cfg),rows),"inventory changed")
+            stage="pre-attempt-request"
+            live_req=direct(api,rid)
+            require(same_comment(live_req,row) and request(live_req,cfg,ids,clock())==a,
+                    "request changed")
+            stage="pre-attempt-target"
+            live_grant=direct(api,cid)
+            require(same_comment(live_grant,grant),"target changed")
+            target(live_grant,a,cfg,ids,clock())
+        except FAILURES:
+            return dict(result("hold-pre-attempt",a),stage=stage)
         # A lost/invalid checkpoint response never permits DELETE in this run.
         # A persisted checkpoint blocks subsequent attempts on the same grant.
+        stage="checkpoint-create"
         try:
             receipt=writer.checkpoint(a)
-            require(checkpoint_data(receipt)==a and direct(api,receipt["id"])==receipt,
+            stage="checkpoint-identity"
+            require(checkpoint_data(receipt)==a,"checkpoint identity mismatch")
+            stage="checkpoint-readback"
+            live_receipt=direct(api,receipt["id"])
+            require(same_comment(live_receipt,receipt) and checkpoint_data(live_receipt)==a,
                     "checkpoint readback mismatch")
+            stage="checkpoint-inventory"
             current=inventory(api,cfg)
-            require(set(current)==set(rows)|{receipt["id"]} and current[receipt["id"]]==receipt
-                    and all(current[k]==v for k,v in rows.items()),"checkpoint inventory changed")
+            require(receipt["id"] not in rows and set(current)==set(rows)|{receipt["id"]}
+                    and same_comment(current[receipt["id"]],receipt)
+                    and all(same_comment(current[k],v) for k,v in rows.items()),
+                    "checkpoint inventory changed")
+            stage="pre-delete-trust"
             trust()
+            stage="pre-delete-request"
             live_req=direct(api,rid)
+            require(same_comment(live_req,row) and request(live_req,cfg,ids,clock())==a,
+                    "request changed after checkpoint")
+            stage="pre-delete-target"
             live_grant=direct(api,cid)
-            require(live_req==row and live_grant==grant and request(live_req,cfg,ids,clock())==a,
-                    "request or target changed after checkpoint")
+            require(same_comment(live_grant,grant),"target changed after checkpoint")
             target(live_grant,a,cfg,ids,clock())
-        except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError):
-            return result("hold-checkpoint-or-input-uncertain",a)
+        except FAILURES:
+            return dict(result("hold-checkpoint-or-input-uncertain",a),stage=stage)
         # Native API has no conditional-body DELETE guarantee. The exact
         # native target ID and immediate recheck are the bounded guard.
         try:
@@ -229,11 +297,13 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
                     return result("absent-confirmed-after-uncertain-delete",a)
             except (ValueError,KeyError,TypeError,OSError,RuntimeError):
                 pass
-            return result("hold-delete-uncertain",a)
+            return dict(result("hold-delete-uncertain",a),stage="delete-submit")
         try:
-            return result("revoked" if absent(api,cfg,cid) else "hold-delete-readback",a)
-        except (ValueError,KeyError,TypeError,OSError,RuntimeError):
-            return result("hold-delete-readback",a)
+            if absent(api,cfg,cid):
+                return result("revoked",a)
+        except FAILURES:
+            pass
+        return dict(result("hold-delete-readback",a),stage="delete-absence-readback")
     return last
 
 class NoRedirect(HTTPRedirectHandler):
@@ -314,7 +384,11 @@ def main():
 if __name__=="__main__":
     try:
         raise SystemExit(main())
+    except StageStop as exc:
+        # Stage codes are supplied only by the fixed observation call sites.
+        print("Tyr grant revocation: HOLD stage="+exc.stage)
+        raise SystemExit(1)
     except (ValueError,KeyError,TypeError,AttributeError,OSError,RuntimeError,subprocess.SubprocessError):
         # Never echo raw comment content, credentials or HTTP response bodies.
-        print("Tyr grant revocation: HOLD (native evidence unavailable)")
+        print("Tyr grant revocation: HOLD stage=caller-setup-or-output")
         raise SystemExit(1)
