@@ -25,7 +25,7 @@ import integration_queue as queue
 import integration_advance_controller as advancement
 import sys
 from integration_shadow_report import read_native_log
-from integration_grant_revocation import same_comment
+from integration_grant_revocation import same_comment, native_bot_record
 
 MARKER = "tyr-native-integration:v1 "
 REPO = ordinary.REPO
@@ -331,10 +331,34 @@ def ledger_identity(api,cfg):
 def event_body(event):
     return MARKER+grants.canonical(event)
 
+NATIVE_LEDGER_STAGES=frozenset({"ledger-parse","ledger-inventory","ledger-post",
+                               "ledger-post-validation","ledger-direct-readback",
+                               "ledger-readback-validation","output-projection"})
+
+class NativeLedgerStop(ValueError):
+    """A fixed diagnostic code, never raw exception or API prose."""
+    def __init__(self,stage):
+        if stage not in NATIVE_LEDGER_STAGES:
+            raise ValueError("unknown ledger stage")
+        self.stage=stage
+        super().__init__(stage)
+
+def ledger_stage(stage,call):
+    try:
+        return call()
+    except NativeLedgerStop:
+        raise
+    except (ValueError,KeyError,TypeError,AttributeError,RuntimeError,OSError,subprocess.SubprocessError):
+        raise NativeLedgerStop(stage) from None
+
 def parse_event(comment,cfg,api):
+    return ledger_stage("ledger-parse",lambda:_parse_event(comment,cfg,api))
+
+def _parse_event(comment,cfg,api):
     l=cfg["ledger"]
     require(ident(comment.get("id")) and (comment.get("user") or {}).get("id")==l["writer_id"]
-            and comment.get("author_association") in ("OWNER","MEMBER","COLLABORATOR","NONE")
+            and (comment.get("author_association") in ("OWNER","MEMBER","COLLABORATOR","NONE")
+                 or (l["writer_id"]==PILOT_LEDGER_WRITER and native_bot_record(comment)))
             and comment.get("issue_url")==api.root+"/issues/"+str(l["issue_number"])
             and comment.get("url")==api.root+"/issues/comments/"+str(comment["id"])
             and comment.get("created_at")==comment.get("updated_at")
@@ -344,11 +368,8 @@ def parse_event(comment,cfg,api):
             "untrusted attempt writer transport")
     require((None if app is None else app["id"]) in l["app_ids"],"untrusted attempt writer transport")
     if l["writer_id"]==PILOT_LEDGER_WRITER:
-        user=comment["user"]
-        require(user.get("type")=="Bot" and user.get("login")=="github-actions[bot]"
-                and comment.get("author_association")=="NONE"
-                and isinstance(app,dict) and app["id"]==PILOT_LEDGER_APP,
-                "untrusted native pilot ledger identity")
+        require(native_bot_record(comment) and isinstance(app,dict)
+                and app["id"]==PILOT_LEDGER_APP,"untrusted native pilot ledger identity")
     grants.stamp(comment["created_at"])
     body=comment["body"]
     require(len(body)<=16000 and body.startswith(MARKER),"invalid attempt record")
@@ -357,6 +378,9 @@ def parse_event(comment,cfg,api):
     return event
 
 def records(api,cfg):
+    return ledger_stage("ledger-inventory",lambda:_records(api,cfg))
+
+def _records(api,cfg):
     count=ledger_identity(api,cfg)
     comments=list(api.pages("/issues/"+str(cfg["ledger"]["issue_number"])+"/comments"))
     require(count==len(comments)<=MAX_RECORDS and len({c["id"] for c in comments})==len(comments)
@@ -405,11 +429,13 @@ def records(api,cfg):
     return attempts,consumed
 
 def append(writer,api,cfg,event):
-    comment=writer.record(cfg["ledger"]["issue_number"],event_body(event))
-    require(parse_event(comment,cfg,api)==event,"attempt write readback mismatch")
-    live=api.get("/issues/comments/"+str(comment["id"]))
-    require(parse_event(live,cfg,api)==event and same_comment(live,comment),
-            "attempt record not durably observed")
+    # One POST only. Never repeat a write to resolve uncertain evidence.
+    comment=ledger_stage("ledger-post",lambda:writer.record(cfg["ledger"]["issue_number"],event_body(event)))
+    ledger_stage("ledger-post-validation",lambda:require(_parse_event(comment,cfg,api)==event,
+                                                         "attempt write readback mismatch"))
+    live=ledger_stage("ledger-direct-readback",lambda:api.get("/issues/comments/"+str(comment["id"])))
+    ledger_stage("ledger-readback-validation",lambda:require(_parse_event(live,cfg,api)==event
+                 and same_comment(live,comment),"attempt record not durably observed"))
 
 def missing_candidate_decision(api,row):
     """Advisory only: no exact candidate means no grant, receipt or merge."""
@@ -963,11 +989,14 @@ def main():
         result=run_once(api,policy,cfg,read_log,qa=json.loads(Path(args.qa).read_text()),
                         run_id=run_id,run_attempt=run_attempt,
                         writer=NativeWriter(api) if enabled else None,trust=trust)
-        projected=bounded_output(result,run_id,run_attempt)
+        projected=ledger_stage("output-projection",lambda:bounded_output(result,run_id,run_attempt))
         line=json.dumps(projected,sort_keys=True,separators=(",",":"))
         Path(args.output).write_text(line+"\n",encoding="utf-8")
         print("Tyr native decision: "+line)
         return 1 if projected["state"] in ("hold","rejected") else 0
+    except NativeLedgerStop as exc:
+        print("Tyr native decision: HOLD "+exc.stage)
+        return 1
     except (ValueError,KeyError,TypeError,AttributeError,RuntimeError,OSError,subprocess.SubprocessError):
         # No raw API response, command body, grant, token, or exception traceback.
         print("Tyr native decision: HOLD startup-or-controller-evidence")

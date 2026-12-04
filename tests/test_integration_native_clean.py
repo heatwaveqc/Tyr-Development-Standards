@@ -674,12 +674,16 @@ class NativePilotBoundaryTests(unittest.TestCase):
              "body":m.event_body(event)}
         writer=unittest.mock.Mock()
         writer.record.return_value=copy.deepcopy(row)
-        api.responses["/issues/comments/1001"]=copy.deepcopy(row)
+        api.responses["/issues/comments/1001"]=dict(row,author_association="CONTRIBUTOR")
+        self.assertEqual(m.parse_event(row,cfg,api),event)
+        self.assertEqual(m.parse_event(api.responses["/issues/comments/1001"],cfg,api),event)
         m.append(writer,api,cfg,event)
         writer.record.assert_called_once_with(48,m.event_body(event))
         for key,value in (("user",dict(row["user"],type="User")),
                           ("user",dict(row["user"],login="other")),
-                          ("author_association","OWNER"),("performed_via_github_app",None),
+                          ("user",dict(row["user"],id=42)),
+                          ("author_association","OWNER"),("author_association","MEMBER"),
+                          ("author_association","COLLABORATOR"),("performed_via_github_app",None),
                           ("performed_via_github_app",{"id":True}),
                           ("performed_via_github_app",{"id":1144995}),
                           ("updated_at","2026-12-04T19:01:00Z")):
@@ -687,9 +691,50 @@ class NativePilotBoundaryTests(unittest.TestCase):
                 m.parse_event(dict(row,**{key:value}),cfg,api)
         api.responses["/issues/comments/1001"]=dict(row,created_at="2026-12-04T19:02:00Z",
                                                     updated_at="2026-12-04T19:02:00Z")
-        with self.assertRaisesRegex(ValueError,"not durably observed"):
+        with self.assertRaisesRegex(ValueError,"ledger-readback-validation"):
             m.append(writer,api,cfg,event)
         self.assertEqual(writer.record.call_count,2)
+        api.responses["/issues/comments/1001"]=dict(row,body=m.event_body(dict(event,head="f"*40)))
+        with self.assertRaisesRegex(ValueError,"ledger-readback-validation"):
+            m.append(writer,api,cfg,event)
+        self.assertEqual(writer.record.call_count,3)
+        writer.record.side_effect=OSError("secret raw failure")
+        with self.assertRaisesRegex(m.NativeLedgerStop,"^ledger-post$"):
+            m.append(writer,api,cfg,event)
+        self.assertEqual(writer.record.call_count,4)
+
+    def test_historical_bot_association_change_does_not_replay_integrated_attempt(self):
+        cfg=self.pilot_config()
+        api=API()
+        auth=copy.deepcopy(AUTH)
+        key=m.existing.digest({"grant_id":auth["review_id"],"snapshot":SNAP})
+        before={"kind":"before","key":key,"grant_id":auth["review_id"],"snapshot":SNAP,
+                "receipt":RECEIPT,"run_id":70,"run_attempt":1,"qa":[],"authorization":auth,"acceptance":"#48"}
+        after={"kind":"after","key":key,"state":"integrated",
+               "result":{"state":"integrated","merge_commit":"f"*40}}
+        rows=[]
+        for cid,event in ((1001,before),(1002,after)):
+            rows.append({"id":cid,"user":{"id":41898282,"type":"Bot","login":"github-actions[bot]"},
+                         "author_association":"NONE","performed_via_github_app":{"id":15368},
+                         "issue_url":api.root+"/issues/48","url":api.root+"/issues/comments/"+str(cid),
+                         "created_at":"2026-12-04T19:00:00Z","updated_at":"2026-12-04T19:00:00Z",
+                         "body":m.event_body(event)})
+        api.responses={"/issues/48":{"number":48,"id":6771650296,"repository_url":api.root,
+                       "url":api.root+"/issues/48","state":"open","comments":2},
+                       "/issues/48/comments":rows}
+        recorded=m.records(api,cfg)
+        self.assertEqual(recorded[1],{123})
+        for row in rows:
+            row["author_association"]="CONTRIBUTOR"
+        self.assertEqual(m.records(api,cfg),recorded)
+        writer=unittest.mock.Mock()
+        with patch.object(m.queue,"inventory",return_value={"rows":[]}), \
+             patch.object(m.native,"acquire",side_effect=AssertionError("completed attempt")):
+            result=m.run_once(api,POLICY,cfg,lambda _:b"",qa={"#48":[]},
+                              run_id=71,run_attempt=1,writer=writer,trust=lambda:None)
+        self.assertEqual(result["state"],"idle")
+        self.assertEqual(writer.mock_calls,[])
+        self.assertEqual(m.records(api,cfg),recorded)
 
     def test_native_output_is_bounded_and_uses_exact_receipt(self):
         result={"state":"idle","results":[dict(PASS,reason="private grant prose")]*101,

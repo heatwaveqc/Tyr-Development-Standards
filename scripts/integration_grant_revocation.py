@@ -77,6 +77,25 @@ def app_id(row):
     require(app is None or isinstance(app,dict) and ident(app.get("id")),"invalid transport")
     return None if app is None else app["id"]
 
+def native_bot_record(row):
+    """Only the exact hosted bot's unedited #48 transaction records."""
+    if not isinstance(row,dict):
+        return False
+    user=row.get("user")
+    app=row.get("performed_via_github_app")
+    body=row.get("body")
+    if not (isinstance(user,dict) and type(user.get("id")) is int and user["id"]==BOT_ID
+            and user.get("login")=="github-actions[bot]" and user.get("type")=="Bot"
+            and isinstance(app,dict) and type(app.get("id")) is int and app["id"]==15368
+            and row.get("author_association") in ("NONE","CONTRIBUTOR")
+            and isinstance(body,str) and body.startswith(("tyr-native-integration:v1 ",ATTEMPT))):
+        return False
+    try:
+        location(row)
+    except (ValueError,KeyError,TypeError,AttributeError):
+        return False
+    return True
+
 def comment_evidence(row):
     """Compare stable native identity and exact command bytes, not API decoration.
 
@@ -94,6 +113,10 @@ def comment_evidence(row):
             value=row[key]
             evidence[key]=({k:value[k] for k in fields if k in value}
                            if isinstance(value,dict) else value)
+    # GitHub recalculates association after this bot makes a contribution.
+    # All other evidence stays exact; unrelated comments remain strict.
+    if native_bot_record(row):
+        evidence["author_association"]="NONE"
     # Canonical JSON distinguishes literal booleans from numeric IDs. Keep
     # the full raw body (not normalized JSON) in this in-memory comparison.
     return grants.canonical(evidence)

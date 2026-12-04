@@ -160,6 +160,30 @@ class RevocationTests(unittest.TestCase):
         self.assertEqual(self.run_once()["state"],"absent-confirmed")
         self.assertEqual(self.api.deletes,[10])
 
+    def test_only_authenticated_native_bot_transaction_association_can_change(self):
+        row=comment(90,"tyr-native-integration:v1 {}",m.BOT_ID,15368)
+        row["user"].update(type="Bot",login="github-actions[bot]")
+        row["author_association"]="NONE"
+        changed=dict(row,author_association="CONTRIBUTOR")
+        self.assertTrue(m.same_comment(row,changed))
+        self.assertTrue(m.same_inventory({90:row},{90:changed}))
+        for key,value in (("user",dict(row["user"],id=42)),
+                          ("user",dict(row["user"],type="User")),
+                          ("user",dict(row["user"],login="other")),
+                          ("performed_via_github_app",None),
+                          ("performed_via_github_app",{"id":1144995}),
+                          ("body","unrelated comment"),
+                          ("issue_url",m.ROOT+"/issues/49"),
+                          ("updated_at","2026-12-04T03:31:00Z")):
+            a=dict(row,**{key:value})
+            self.assertFalse(m.same_comment(a,dict(a,author_association="CONTRIBUTOR")))
+        self.assertFalse(m.same_comment(row,dict(changed,body=row["body"]+" ")))
+        self.assertFalse(m.same_comment(row,dict(changed,author_association="OWNER")))
+        self.assertFalse(m.same_comment(dict(self.grant,author_association="NONE"),
+                                        dict(self.grant,author_association="CONTRIBUTOR")))
+        rev=dict(row,body=m.ATTEMPT+"{}")
+        self.assertTrue(m.same_comment(rev,dict(rev,author_association="CONTRIBUTOR")))
+
     def test_projection_retains_security_fields_and_exact_body(self):
         original=copy.deepcopy(self.grant)
         changes=[("id",True),("id",11),("issue_url",m.ROOT+"/issues/49"),
