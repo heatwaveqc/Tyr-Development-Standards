@@ -10,6 +10,14 @@ after relevant baseline changes. Use additive module registrations and stable
 interfaces to reduce hot-file contention; do not create a second engine or
 undertake speculative rewrites.
 
+## Feature-writer synchronization before final CI (owner decision, 2026-12-04)
+
+The feature writer owns synchronization with the **actual intended PR target**, not merely pulling their own feature branch. Immediately before final applicable quick CI and integration handoff, resolve the live remote target SHA and feature head, incorporate the target into the owned feature branch using the normal non-destructive, lease-checked reconciliation path if needed, preserve all source and pinned donor ancestry, and push the reconciled head through the usual authorized feature-writer transport. Do not force-push, rewrite pinned history, update the shared target, or claim a newer target has been incorporated merely because it was fetched. If the target is already an ancestor, no synchronization commit is necessary. Do not wait for a coder-side game build or other expensive work that lacks separate authorization; run only the applicable authorized validation.
+
+Use ordinary PR CI (or the repository's explicitly approved exact candidate route), not a privileged automation token merely to avoid a native approval requirement. Record the synchronized feature head and target SHA, the exact candidate/tree and applicable check evidence where required, and update the existing machine-readable handoff to the actual pushed head. Re-read the remote target and feature head after CI and immediately before marking integration-ready. If either changed, the previous exact candidate receipt is stale: reconcile the owned branch and obtain applicable fresh checks before declaring it current, provided no other workstream has reserved that head. A repeatedly moving target, unresolved file/semantic collision, dependency, or reserved integration attempt belongs with the designated integration writer for coordination; record exact current and validated SHAs, pending status and next action rather than repeatedly churning CI, changing another writer's branch, or invalidating an active grant. The integration writer continues to own final exact candidate review and protection checks; a post-handoff target advance is a normal integration exception, not permission to merge stale CI.
+
+Measure actual post-synchronization stale handoffs and mechanical refresh interventions per integration target during rollout; separate them from real conflicts, failed CI and policy/authorization holds. This reduces avoidable stale work without changing native strict required checks or authorizing new credentials, executor scope, merge authority or builds.
+
 ## Machine-readable handoff
 
 A completed source handoff includes exactly one HTML comment in the PR body:
