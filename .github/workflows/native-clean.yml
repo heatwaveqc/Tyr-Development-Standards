@@ -1,5 +1,7 @@
 name: Tyr Shadow — native clean integration
 on:
+  issue_comment:
+    types: [created]
   workflow_run:
     workflows: [Standards required validation]
     types: [completed]
@@ -18,7 +20,13 @@ concurrency:
 jobs:
   shadow:
     if: >-
+      github.repository == 'heatwaveqc/Tyr-Development-Standards' &&
       github.ref == 'refs/heads/main' &&
+      (github.event_name != 'issue_comment' ||
+       (github.event.issue.number == 48 &&
+        github.event.issue.id == 6771650296 &&
+        !github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, 'tyr-integration-refresh:v1 '))) &&
       (github.event_name != 'workflow_run' ||
        ((github.event.workflow_run.event == 'pull_request' ||
          github.event.workflow_run.event == 'workflow_dispatch') &&
@@ -36,7 +44,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: 'edadf2261dac1ad3a4ca90f548d97a8386c2d03e'
+          ref: '65588e6ac727cb388e9934df6279fe0d3d81173f'
           persist-credentials: false
           path: tooling
       - name: Observe native integration without write capability
