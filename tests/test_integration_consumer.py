@@ -258,5 +258,59 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(text.count("actions/checkout@11d5960a326750d5838078e36cf38b85af677262"),6)
         self.assertEqual(text.count("repository: heatwaveqc/Tyr-Development-Standards"),3)
 
+class PreToolingGuardTests(unittest.TestCase):
+    def test_guard_checks_committed_pin_before_executable_checkout(self):
+        import os
+        import subprocess
+        import tempfile
+        text=(ROOT/".github/workflows/reusable-native-integration.yml").read_text()
+        guards=text.split("          python3 - <<'PY'\n")[1:]
+        self.assertEqual(len(guards),3)
+        scripts=["\n".join(line[10:] for line in g.split("          PY\n",1)[0].splitlines())
+                 for g in guards]
+        self.assertEqual(scripts,[scripts[0]]*3)
+        f,cfg,policy,env,event=setup()
+        cfg["mode"]="shadow"
+        files=provision.render(cfg,policy,{},settings(),{"module-ci.yml":"Module CI"},PIN)
+        with tempfile.TemporaryDirectory() as d:
+            local=Path(d)/"local"
+            local.mkdir()
+            for name,content in files.items():
+                p=local/name
+                p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_text(content)
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(local),*args],stderr=subprocess.DEVNULL).decode().strip()
+            git("init")
+            git("add",".")
+            git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","fixture")
+            runenv=dict(os.environ,**env,TOOLING_SHA=PIN)
+            runenv["GITHUB_SHA"]=git("rev-parse","HEAD")
+            def guard(**changes):
+                return subprocess.run([sys.executable,"-c",scripts[0]],cwd=d,
+                                      env=dict(runenv,**changes),capture_output=True).returncode
+            self.assertEqual(guard(),0)
+            self.assertNotEqual(guard(TOOLING_SHA="main"),0)
+            self.assertNotEqual(guard(TOOLING_SHA="2"*40),0)
+            self.assertNotEqual(guard(GITHUB_REPOSITORY="heatwaveqc/Down-In-Hell"),0)
+            self.assertNotEqual(guard(GITHUB_REF="refs/pull/7/merge"),0)
+            (local/provision.CALLER).write_text(files[provision.CALLER]+"# dirty\n")
+            self.assertNotEqual(guard(),0)
+
+    def test_control_path_and_bounded_hold_diagnostics(self):
+        f,cfg,policy,env,event=setup()
+        cfg["allowed_paths"]=["docs/repository-settings.md"]
+        policy["ordinary_policy"]["main"]["paths"]=cfg["allowed_paths"]
+        p=profiles.load(cfg,policy,env)
+        with self.assertRaises(ValueError):
+            clean.validate_config(cfg,policy,profile=p)
+        self.assertEqual(clean.consumer_reason("clean baseline advance requires refresh/review"),"stale")
+        self.assertEqual(clean.consumer_reason("missing or invalid authenticated control authorization"),"authorization")
+        out=clean.bounded_output({"state":"idle","results":[{"state":"blocked","pr":9,
+                       "reason_code":"stale","reason":"clean baseline advance requires refresh/review"},
+                      {"state":"blocked","pr":10,"reason_code":"raw sensitive failure"}]},70,1,profile=p)
+        self.assertEqual(out["results"][0]["reason_code"],"stale")
+        self.assertNotIn("reason_code",out["results"][1])
+
 if __name__=="__main__":
     unittest.main()
