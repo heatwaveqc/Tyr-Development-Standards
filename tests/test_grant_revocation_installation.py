@@ -35,5 +35,44 @@ class RevocationInstallationTests(unittest.TestCase):
         self.assertIn("--tooling-sha "+pin,wf)
         self.assertIn("tooling/scripts/integration_grant_revocation.py --local local",wf)
 
+    def test_only_eligible_jobs_share_serialization(self):
+        # The workflow-level lock admits every issue_comment before job.if.
+        # Lock only the filtered job, without changing cross-caller serialization.
+        for name, job, command in (
+            ("native-clean.yml", "shadow", "refresh"),
+            ("grant-revocation.yml", "revoke", "revoke"),
+        ):
+            with self.subTest(caller=name):
+                wf=(ROOT/".github/workflows"/name).read_text()
+                self.assertNotRegex(wf, r"(?m)^concurrency:")
+                self.assertEqual(re.findall(r"(?m)^ +concurrency:$",wf),
+                                 ["    concurrency:"])
+                self.assertEqual(re.findall(r"(?m)^ +group: (.+)$",wf),
+                                 ["tyr-native-integration-main"])
+                self.assertEqual(re.findall(r"(?m)^ +cancel-in-progress: (.+)$",wf),
+                                 ["false"])
+                self.assertIn("jobs:\n  "+job+":\n    if: >-\n",wf)
+                self.assertIn("    concurrency:\n"
+                              "      group: tyr-native-integration-main\n"
+                              "      cancel-in-progress: false\n",wf)
+                # Folded YAML expression continuation has six or more spaces;
+                # extract through the next job-level key instead.
+                guard=re.search(r"(?ms)^    if: >-\n(.*?)(?=^    [a-z-]+:)",wf).group(1)
+                for clause in (
+                    "github.repository == 'heatwaveqc/Tyr-Development-Standards'",
+                    "github.ref == 'refs/heads/main'",
+                    "github.event_name != 'issue_comment'",
+                    "github.event.issue.number == 48",
+                    "github.event.issue.id == 6771650296",
+                    "!github.event.issue.pull_request",
+                    "startsWith(github.event.comment.body, 'tyr-integration-"+command+":v1 ')",
+                ):
+                    self.assertIn(clause,guard)
+                if name=="native-clean.yml":
+                    self.assertIn("github.event_name != 'workflow_run'",guard)
+                    self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository",guard)
+                    self.assertIn("github.event.workflow_run.event == 'pull_request'",guard)
+                    self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'",guard)
+
 if __name__=="__main__":
     unittest.main()
