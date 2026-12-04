@@ -35,10 +35,10 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: '452f8757f83cf6ab546c27ff749cdc812e024e3f'
+          ref: '30280d0b618993a8867aab7756f83ed9d7ba818c'
           persist-credentials: false
           path: tooling
       - name: Revoke at most one exact authenticated grant
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 -B tooling/scripts/integration_grant_revocation.py --local local --tooling-sha 452f8757f83cf6ab546c27ff749cdc812e024e3f
+        run: python3 -B tooling/scripts/integration_grant_revocation.py --local local --tooling-sha 30280d0b618993a8867aab7756f83ed9d7ba818c
