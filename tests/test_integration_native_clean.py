@@ -197,6 +197,23 @@ class BaselineTests(unittest.TestCase):
             m.eligible(self.api,ROW,POLICY,self.cfg)
 
 class NegativeObservationTests(unittest.TestCase):
+    def test_manual_stale_exception_rejects_disjoint_behind_head(self):
+        api=API()
+        cfg=configuration("native")
+        cfg["allow_clean_advance"]=False
+        api.responses={"/pulls?state=open&sort=created&direction=asc":[
+            {"number":9,"head":{"sha":HEAD},"base":{"ref":"main"}}],
+            "/pulls/9/files":[{"filename":"docs/example.md","status":"added"}]}
+        pr={"number":9,"changed_files":1,"mergeable_state":"clean"}
+        with patch.object(m.existing,"live_candidate",return_value=pr), \
+             patch.object(m,"baseline_changes",return_value=(["docs/unrelated.md"],"e"*40)), \
+             patch.object(m.existing,"authorization") as auth, \
+             patch.object(ordinary,"observe") as receipt:
+            result=m.evaluate(api,ROW,POLICY,cfg,lambda _:b"")
+        self.assertEqual(result["state"],"blocked")
+        self.assertEqual(result["reason"],"clean baseline advance requires refresh/review")
+        auth.assert_not_called()
+        receipt.assert_not_called()
     def test_native_blocked_is_never_eligible(self):
         api=API()
         cfg=configuration("native")
@@ -268,12 +285,15 @@ class ControllerTests(unittest.TestCase):
         return m.run_once(self.api,POLICY,self.cfg,lambda _:b"",qa={"#48":[]},
                           run_id=70,run_attempt=1,writer=self.writer,trust=lambda:None,**kw)
     def test_native_success_and_replay(self):
-        with patch.object(m.queue,"inventory",return_value={"rows":[ROW]}), \
+        self.cfg["allow_clean_advance"]=False
+        with patch.object(m.advancement,"cycle",side_effect=AssertionError("advance disabled")) as advance, \
+             patch.object(m.queue,"inventory",return_value={"rows":[ROW]}), \
              patch.object(m,"evaluate",return_value=copy.deepcopy(PASS)), \
              patch.object(m.existing,"live_candidate",return_value={}), \
              patch.object(m.existing,"authorization",return_value=AUTH), \
              patch.object(m.native,"acquire",return_value=self.integrated):
             self.assertEqual(self.run_once()["state"],"integrated")
+        advance.assert_not_called()
         self.assertEqual(self.writer.calls,[(9,HEAD)])
         attempts,consumed=m.records(self.api,self.cfg)
         self.assertEqual(consumed,{123})
@@ -617,7 +637,7 @@ class NativePilotBoundaryTests(unittest.TestCase):
     def pilot_config(self):
         cfg=configuration("native")
         cfg.update(allowed_paths=["docs/integration-shadow-pilot.md"],
-                   integrator_ids=[22598785],allow_clean_advance=True,
+                   integrator_ids=[22598785],allow_clean_advance=False,
                    authorization={"mode":"issue-comment","issue_number":48,
                                   "issue_id":6771650296,"allowed_app_ids":[None,1144995]},
                    ledger={"issue_number":48,"issue_id":6771650296,
@@ -632,12 +652,16 @@ class NativePilotBoundaryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.native_opt_in(cfg,wrong)
         for key,value in (("mode","shadow"),("allowed_paths",["docs/other.md"]),
-                          ("integrator_ids",[41898282]),("allow_clean_advance",False),
+                          ("integrator_ids",[41898282]),("allow_clean_advance",True),
+                          ("allow_clean_advance",None),("allow_clean_advance",0),
                           ("ledger",dict(cfg["ledger"],app_ids=[None,15368])),
                           ("ledger",dict(cfg["ledger"],writer_id=22598785))):
             with self.subTest(key=key),self.assertRaises(ValueError):
                 m.native_opt_in(dict(cfg,**{key:value}),env)
         self.assertFalse(m.native_opt_in(dict(cfg,mode="shadow"),{}))
+        del cfg["allow_clean_advance"]
+        with self.assertRaises(ValueError):
+            m.native_opt_in(cfg,env)
 
     def test_native_checkpoint_bot_identity_and_exact_readback(self):
         cfg=self.pilot_config()
