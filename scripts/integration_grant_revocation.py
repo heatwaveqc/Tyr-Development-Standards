@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError
 from urllib.request import Request, HTTPRedirectHandler, build_opener
@@ -172,27 +173,73 @@ def checkpoint_data(row):
 
 def inventory(api,cfg):
     require(api.root==ROOT,"repository mismatch")
-    count=grants.issue_identity(api,cfg,ROOT)
-    rows=list(api.pages("/issues/"+str(ISSUE)+"/comments"))
-    require(len(rows)==count and len(rows)<=grants.MAX_COMMENTS
+    count=observe("inventory-identity-before",lambda:grants.issue_identity(api,cfg,ROOT))
+    rows=observe("inventory-pagination",lambda:list(api.pages("/issues/"+str(ISSUE)+"/comments")))
+    if not (len(rows)<=grants.MAX_COMMENTS
             and all(isinstance(c,dict) and ident(c.get("id")) for c in rows)
-            and len({c["id"] for c in rows})==len(rows)
-            and grants.issue_identity(api,cfg,ROOT)==count,"unstable issue inventory")
+            and len({c["id"] for c in rows})==len(rows)):
+        raise StageStop("inventory-invalid-membership")
+    if len(rows)!=count:
+        raise StageStop("inventory-count-mismatch")
+    after=observe("inventory-identity-after",lambda:grants.issue_identity(api,cfg,ROOT))
+    if after!=count:
+        raise StageStop("inventory-count-changed")
     return {c["id"]:c for c in rows}
 
 def direct(api,cid):
     require(ident(cid),"invalid comment ID")
     return api.get("/issues/comments/"+str(cid))
 
-def absent(api,cfg,cid):
+ABSENCE_DELAYS=(0,2,4)
+
+def require_direct_absence(api,cid,stage):
     try:
         direct(api,cid)
     except HTTPError as exc:
-        if exc.code!=404:
-            raise
-    else:
-        return False
-    return cid not in inventory(api,cfg)
+        if exc.code==404:
+            return
+        # Numeric native status only, never echo response details.
+        code=exc.code
+        raise StageStop(stage+"-http-"+str(code) if type(code) is int and 100<=code<=599
+                        else stage+"-unavailable") from None
+    except FAILURES:
+        raise StageStop(stage+"-unavailable") from None
+    raise StageStop(stage+"-visible")
+
+def absence_once(api,cfg,cid,receipt):
+    # Direct and complete list views can converge at different times.
+    # Require two complete, count-bracketed matching inventories between
+    # independent direct 404s. A 404 by itself is never evidence of success.
+    require_direct_absence(api,cid,"absence-direct")
+    first=inventory(api,cfg)
+    if cid in first:
+        raise StageStop("absence-target-listed")
+    second=inventory(api,cfg)
+    if cid in second:
+        raise StageStop("absence-target-listed")
+    if not same_inventory(first,second):
+        raise StageStop("absence-inventory-changed")
+    if receipt is not None:
+        key=receipt["id"]
+        if key not in second or not same_comment(second[key],receipt):
+            raise StageStop("absence-checkpoint-missing-or-changed")
+    require_direct_absence(api,cid,"absence-final-direct")
+
+def reconcile_absence(api,cfg,cid,attempt,*,success,hold,receipt=None,pause=time.sleep):
+    # Retry only GETs, within a small fixed budget. No writer is reachable
+    # from this function, including when the DELETE outcome was ambiguous.
+    stage="absence-observation-unavailable"
+    for number,delay in enumerate(ABSENCE_DELAYS,1):
+        if delay:
+            pause(delay)
+        try:
+            absence_once(api,cfg,cid,receipt)
+            return dict(result(success,attempt),readback_attempts=number)
+        except StageStop as exc:
+            stage=exc.stage
+        except FAILURES:
+            stage="absence-observation-unavailable"
+    return dict(result(hold,attempt),stage=stage,readback_attempts=len(ABSENCE_DELAYS))
 
 def result(state,attempt=None):
     out={"state":state}
@@ -200,7 +247,7 @@ def result(state,attempt=None):
         out.update(attempt)
     return out
 
-def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
+def run_once(api,writer,raw,trust,*,clock=utc,request_id=None,pause=time.sleep):
     cfg,ids=observe("control-config",lambda:config(raw))
     observe("initial-trust",trust)
     rows=observe("initial-inventory",lambda:inventory(api,cfg))
@@ -210,7 +257,7 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
             a=checkpoint_data(row)
             if a is not None:
                 require(a["grant_id"] not in attempts,"duplicate revocation checkpoint")
-                attempts[a["grant_id"]]=a
+                attempts[a["grant_id"]]=row
     observe("attempt-inventory",read_attempts)
     last={"state":"idle"}
     for rid,row in sorted(rows.items()):
@@ -225,10 +272,8 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
             continue
         cid=a["grant_id"]
         if cid not in rows:
-            try:
-                last=result("absent-confirmed" if absent(api,cfg,cid) else "hold-absence-unknown",a)
-            except FAILURES:
-                last=dict(result("hold-absence-unknown",a),stage="absence-readback")
+            last=reconcile_absence(api,cfg,cid,a,success="absent-confirmed",
+                                   hold="hold-absence-unknown",receipt=attempts.get(cid),pause=pause)
             continue
         if cid in attempts:
             # Even a fresh request cannot blindly retry a prior ambiguous
@@ -292,18 +337,10 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
         try:
             writer.delete_grant(cid)
         except (ValueError,OSError,RuntimeError):
-            try:
-                if absent(api,cfg,cid):
-                    return result("absent-confirmed-after-uncertain-delete",a)
-            except (ValueError,KeyError,TypeError,OSError,RuntimeError):
-                pass
-            return dict(result("hold-delete-uncertain",a),stage="delete-submit")
-        try:
-            if absent(api,cfg,cid):
-                return result("revoked",a)
-        except FAILURES:
-            pass
-        return dict(result("hold-delete-readback",a),stage="delete-absence-readback")
+            return reconcile_absence(api,cfg,cid,a,success="absent-confirmed-after-uncertain-delete",
+                                     hold="hold-delete-uncertain",receipt=receipt,pause=pause)
+        return reconcile_absence(api,cfg,cid,a,success="revoked",
+                                 hold="hold-delete-readback",receipt=receipt,pause=pause)
     return last
 
 class NoRedirect(HTTPRedirectHandler):
