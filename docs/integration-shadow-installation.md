@@ -66,3 +66,7 @@ Native on-demand wakeup syntax (example only, replace expires with an actual UTC
     tyr-integration-execute:v1 {"intent":"execute","repository":"heatwaveqc/Tyr-Development-Standards","issue_id":6771650296,"expires":"YYYY-MM-DDTHH:MM:SSZ"}
 
 Only a created, unedited exact issue command by the configured owner and approved transport is accepted. Live direct readback, actor, issue, repository, expiry, payload and main rechecks and run-attempt 1 are mandatory. Duplicate independent wakeups may request reconciliation; the existing grant/attempt ledger controls actual writes. An observe command cannot become execute, and execute cannot become observe. No arbitrary refs, target, shell or grant content is accepted.
+
+### Native derived-CI placeholder correction (#48)
+
+Immutable corrected tooling source 4a82a883e8bfb75d2613aafe1f0fc85a913a4a27, replacing bc51024d3ec87112e860ba646e767fc2e5bd2b62 in the configuration and both callers. The exact reviewed gate blob, job permissions, observe-only boundary, cadence, revocation caller, and native grant policy remain unchanged apart from the tooling pin; the effective policy digest changes, so no prior grant may authorize the new pilot. See [derived CI placeholder proof](integration-clean-advance.md#native-bot-triggered-approval-placeholder-correction). Existing terminal attempt records are preserved. Integrator owns fresh reviewed fixture and grant; actual exact dispatch and protected native merge acceptance are still outstanding.
