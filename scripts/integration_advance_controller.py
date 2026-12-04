@@ -226,7 +226,15 @@ def plan(api,policy,cfg,clean,binding,read_log,qa,clock):
             all(isinstance(x,str) and 0<len(x)<=500 for x in obligations),"explicit QA missing")
     require(target(api)==base and pr_state(api,binding,b["head"])==pr
             and check_authority(api,binding,cfg,clock)==a,"advance evidence moved")
-    return {"authorization":a,"handoff":handoff,"proof":p,"receipt":old,"qa":obligations}
+    planned={"authorization":a,"handoff":handoff,"proof":p,"receipt":old,"qa":obligations}
+    if cfg["mode"]=="shadow":
+        # Report the exact queue inventory used by the proof, without
+        # publishing any raw paths. No change to native checkpoint schema.
+        require(queue_paths(api,pr,clean,cfg)==(own,queued)
+                and target(api)==base and pr_state(api,binding,b["head"])==pr
+                and check_authority(api,binding,cfg,clock)==a,"shadow advance evidence moved")
+        planned["queue_evidence"]={"paths_digest":existing.digest(queued),"path_count":len(queued)}
+    return planned
 
 def discover(api,cfg,clean,policy,used,clock):
     auth_cfg=cfg["authorization"]

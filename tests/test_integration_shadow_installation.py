@@ -1,4 +1,5 @@
 import importlib.util
+import copy
 import json
 from pathlib import Path
 import unittest
@@ -21,7 +22,8 @@ class ShadowInstallationTests(unittest.TestCase):
         policy=json.loads((ROOT/".github/integration-policy.json").read_text())
         caller=(ROOT/".github/workflows/native-clean.yml").read_text()
         self.assertEqual(cfg["mode"],"shadow")
-        self.assertFalse(cfg["allow_clean_advance"])
+        self.assertIs(cfg["allow_clean_advance"],True)
+        self.assertEqual(cfg["mode"],"shadow")
         self.assertNotIn("allow_merge_commit",cfg["baseline"])
         self.assertNotIn("merge_setting_receipt",cfg["baseline"])
         mirror=(ROOT/"docs/repository-settings.md").read_text(encoding="utf-8")
@@ -184,3 +186,77 @@ class ShadowInstallationTests(unittest.TestCase):
         self.assertIn("base snapshot stale",shadow.report([],result))
         self.assertNotIn("No exact ready candidate",shadow.report([],result))
         self.assertIn('"snapshot":null',shadow.decision_lines(result)[0])
+
+    def advance_fixture(self):
+        from test_integration_native_clean import SNAP,AUTH,RECEIPT
+        handoff={"schema":1,"head":SNAP["head"],"target":"main","writer":"private prose",
+                 "depends_on":[],"acceptance":"#48","scope":"private prose"}
+        original=dict(SNAP,scope=clean.existing.digest(handoff))
+        binding=dict(original,advance={"mode":"one-clean-target-advance","branch":"feature/private-path",
+                                      "delta":"6"*64,"max_advances":1})
+        auth=dict(copy.deepcopy(AUTH),binding=binding)
+        proof={"schema":1,"binding":copy.deepcopy(binding),"base":"7"*40,"head":original["head"],
+               "tree":"8"*40,"parents":[original["head"],"7"*40],
+               "target_paths":["docs/private-target.md"],"feature_delta":"6"*64,"fresh_ci_required":True}
+        return {"state":"shadow-advance","plan":{"authorization":auth,"handoff":handoff,
+                "proof":proof,"receipt":copy.deepcopy(RECEIPT),"qa":["private QA prose"],
+                "queue_evidence":{"paths_digest":clean.existing.digest(["docs/private-queued.md"]),
+                                  "path_count":1}}}
+
+    def test_valid_shadow_advance_is_successful_observation_not_merge_acceptance(self):
+        result=self.advance_fixture()
+        out=shadow.advance_projection(result)
+        self.assertEqual(out["decision"],"shadow-advance")
+        self.assertEqual(out["original"],{k:v for k,v in result["plan"]["authorization"]["binding"].items()
+                                         if k!="advance"})
+        self.assertEqual(out["proof"]["parents"],result["plan"]["proof"]["parents"])
+        self.assertEqual(out["proof"]["tree"],"8"*40)
+        self.assertEqual(out["proof"]["base"],"7"*40)
+        self.assertEqual(out["proof"]["feature_delta"],"6"*64)
+        self.assertEqual(out["proof"]["queued_paths_digest"],result["plan"]["queue_evidence"]["paths_digest"])
+        self.assertTrue(out["proof"]["fresh_ci_required"])
+        self.assertEqual(out["advance"]["binding_digest"],clean.existing.digest(
+                         result["plan"]["authorization"]["binding"]))
+        self.assertEqual(out["grant_id"],123)
+        self.assertEqual(out["original_ci"]["job_id"],40)
+        lines=shadow.advance_lines(result)
+        self.assertEqual(len(lines),1)
+        self.assertIn(lines[0],shadow.report([("Trust","PASS")],result))
+        self.assertNotIn("private","".join(lines))
+        self.assertEqual(shadow.decision_lines(result),[])
+        self.assertTrue(shadow.observation_ok([("Trust","PASS")],result))
+        self.assertFalse(shadow.observation_ok([("Trust","HOLD")],result))
+
+    def test_invalid_or_missing_advance_proof_holds(self):
+        for section,key,value in (("proof","tree","private text"),
+                                  ("proof","parents",["f"*40,"7"*40]),
+                                  ("proof","base","a"*40),
+                                  ("proof","feature_delta","f"*64),
+                                  ("proof","fresh_ci_required",False),
+                                  ("proof","target_paths",["z","a"]),
+                                  ("proof","schema",True),
+                                  ("authorization","review_id",True),
+                                  ("handoff","scope","different"),
+                                  ("receipt","job_id",999),
+                                  ("receipt","tree","f"*40),
+                                  ("queue_evidence","paths_digest","private text"),
+                                  ("queue_evidence","path_count",True)):
+            with self.subTest(section=section,key=key):
+                result=self.advance_fixture()
+                result["plan"][section][key]=value
+                self.assertIsNone(shadow.advance_projection(result))
+                self.assertFalse(shadow.observation_ok([("Trust","PASS")],result))
+                self.assertEqual(shadow.advance_lines(result),
+                                 ["Tyr Shadow advance: HOLD invalid-or-unavailable-plan"])
+        result=self.advance_fixture()
+        del result["plan"]["queue_evidence"]
+        self.assertFalse(shadow.observation_ok([("Trust","PASS")],result))
+        self.assertFalse(shadow.observation_ok([],{"state":"shadow-advance"}))
+
+    def test_ordinary_shadow_status_and_decisions_unchanged(self):
+        result={"state":"shadow","results":[{"pr":75,"state":"blocked","reason":"no current grant"}]}
+        self.assertTrue(shadow.observation_ok([("Trust","PASS")],result))
+        self.assertEqual(shadow.advance_lines(result),[])
+        self.assertEqual(shadow.decisions(result)[0]["decision"],"blocked")
+        for state in ("hold","shadow-derived","shadow-derived-pass","awaiting-fresh-ci","integrated"):
+            self.assertFalse(shadow.observation_ok([("Trust","PASS")],{"state":state}))

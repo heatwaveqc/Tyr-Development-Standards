@@ -14,9 +14,6 @@ permissions:
   checks: read
   pull-requests: read
   issues: read
-concurrency:
-  group: tyr-native-integration-main
-  cancel-in-progress: false
 jobs:
   shadow:
     if: >-
@@ -31,6 +28,9 @@ jobs:
        ((github.event.workflow_run.event == 'pull_request' ||
          github.event.workflow_run.event == 'workflow_dispatch') &&
         github.event.workflow_run.head_repository.full_name == github.repository))
+    concurrency:
+      group: tyr-native-integration-main
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: '65588e6ac727cb388e9934df6279fe0d3d81173f'
+          ref: 'a57df97b9aa397d34d2b5c7443d34005da0ca913'
           persist-credentials: false
           path: tooling
       - name: Observe native integration without write capability

@@ -235,6 +235,100 @@ def decision_lines(result):
     return ["Tyr Shadow decision: "+json.dumps(row,sort_keys=True,separators=(",",":"))
             for row in decisions(result)]
 
+def advance_projection(result):
+    """Validate and project an advisory proof, never an executable grant.
+
+    The trusted pinned controller already performs the native Git and live
+    authorization checks. This boundary checks cross-field consistency and
+    emits only enumerated values, bounded IDs and validated hashes.
+    """
+    if not isinstance(result,dict) or result.get("state")!="shadow-advance":
+        return None
+    try:
+        import authorized_integration_executor as existing
+        import integration_clean_advance as advance
+        import integration_control_grant as grants
+        import integration_ordinary_receipt as ordinary
+        plan=result["plan"]
+        require(isinstance(plan,dict) and set(plan)=={
+            "authorization","handoff","proof","receipt","qa","queue_evidence"},"invalid plan")
+        auth=plan["authorization"]
+        grants.validate_record(auth)
+        require(all(type(auth[k]) is int and 0<auth[k]<2**53
+                    for k in ("review_id","integrator_id")),"invalid authority identity")
+        binding=auth["binding"]
+        require(isinstance(binding,dict),"invalid binding")
+        original={k:v for k,v in binding.items() if k!="advance"}
+        pr=original["pr"]
+        require(type(pr) is int and 0<pr<2**53,"invalid PR")
+        snap=exact_snapshot({"pr":pr,"snapshot":original})
+        require(isinstance(snap,dict),"invalid original binding")
+        clause=binding["advance"]
+        require(isinstance(clause,dict) and set(clause)=={"mode","branch","delta","max_advances"}
+                and clause["mode"]==advance.PROFILE
+                and type(clause["max_advances"]) is int and clause["max_advances"]==1
+                and isinstance(clause["branch"],str)
+                and re.fullmatch(r"(?:feature|fix)/[A-Za-z0-9][A-Za-z0-9._/-]{0,149}",clause["branch"])
+                and isinstance(clause["delta"],str)
+                and re.fullmatch(r"[0-9a-f]{64}",clause["delta"]),"invalid advance clause")
+        proof=plan["proof"]
+        require(isinstance(proof,dict) and set(proof)=={
+            "schema","binding","base","head","tree","parents","target_paths",
+            "feature_delta","fresh_ci_required"}
+                and type(proof["schema"]) is int and proof["schema"]==1
+                and grants.canonical(proof["binding"])==grants.canonical(binding)
+                and proof["head"]==snap["head"] and proof["feature_delta"]==clause["delta"]
+                and proof["fresh_ci_required"] is True
+                and all(isinstance(proof[k],str) and SHA.fullmatch(proof[k]) for k in ("base","tree"))
+                and proof["base"]!=snap["base"] and proof["base"]!=snap["head"]
+                and proof["parents"]==[snap["head"],proof["base"]],"invalid proof binding")
+        touched=proof["target_paths"]
+        require(isinstance(touched,list) and len(touched)<=advance.MAX_PATHS
+                and all(isinstance(p,str) and 0<len(p)<=4096 for p in touched)
+                and touched==sorted(set(touched)),"invalid target path inventory")
+        qe=plan["queue_evidence"]
+        require(isinstance(qe,dict) and set(qe)=={"paths_digest","path_count"}
+                and type(qe["path_count"]) is int and 0<=qe["path_count"]<2**53
+                and isinstance(qe["paths_digest"],str)
+                and re.fullmatch(r"[0-9a-f]{64}",qe["paths_digest"]),"invalid queue evidence")
+        handoff=plan["handoff"]
+        require(isinstance(handoff,dict) and handoff["head"]==snap["head"]
+                and handoff["target"]=="main" and existing.digest(handoff)==snap["scope"],
+                "invalid handoff binding")
+        receipt=ordinary.validate_receipt(plan["receipt"],snap)
+        receipt_ids=("run_id","run_attempt","job_id","check_run_id","check_suite_id","workflow_id","app_id")
+        require(all(type(receipt[k]) is int and 0<receipt[k]<2**53 for k in receipt_ids),
+                "invalid receipt identity")
+        require(isinstance(plan["qa"],list) and len(plan["qa"])<=50
+                and all(isinstance(x,str) and 0<len(x)<=500 for x in plan["qa"]),"invalid QA")
+        return {"decision":"shadow-advance","original":snap,
+                "advance":{"mode":advance.PROFILE,"max_advances":1,"delta":clause["delta"],
+                           "branch_digest":existing.digest(clause["branch"]),
+                           "binding_digest":existing.digest(binding)},
+                "grant_id":auth["review_id"],"integrator_id":auth["integrator_id"],
+                "command_digest":auth["control"]["command_digest"],
+                "proof":{"base":proof["base"],"head":proof["head"],"tree":proof["tree"],
+                         "parents":proof["parents"],"feature_delta":proof["feature_delta"],
+                         "target_paths_digest":existing.digest(touched),"target_path_count":len(touched),
+                         "queued_paths_digest":qe["paths_digest"],"queued_path_count":qe["path_count"],
+                         "fresh_ci_required":True},
+                "original_ci":{**{k:receipt[k] for k in receipt_ids},
+                               "workflow_blob":receipt["workflow_blob"]}}
+    except (ValueError,KeyError,TypeError,AttributeError,RuntimeError):
+        return None
+
+def advance_lines(result):
+    if not isinstance(result,dict) or result.get("state")!="shadow-advance":
+        return []
+    projected=advance_projection(result)
+    if projected is None:
+        return ["Tyr Shadow advance: HOLD invalid-or-unavailable-plan"]
+    return ["Tyr Shadow advance: "+json.dumps(projected,sort_keys=True,separators=(",",":"))]
+
+def observation_ok(rows,result):
+    return (all(state=="PASS" for _,state in rows) and isinstance(result,dict)
+            and (result.get("state")=="shadow" or advance_projection(result) is not None))
+
 def report(rows, result):
     out=["# Tyr Shadow — read-only observation","","No merge, ref, dispatch or issue write capability.",
          "", "| Diagnostic | Result |","|---|---|"]
@@ -257,6 +351,9 @@ def report(rows, result):
             out.append("| — | — | No exact ready candidate | — |")
         out.extend(["","Exact candidate bindings:",""])
         out.extend("- "+line for line in decision_lines(result))
+    if state=="shadow-advance":
+        out.extend(["","Read-only advancement plan (not merge or update acceptance):",""])
+        out.extend("- "+line for line in advance_lines(result))
     return "\n".join(out)+"\n"
 
 def main():
@@ -333,11 +430,10 @@ def main():
         f.write(report(rows,result))
     for label,state in rows:
         print("Tyr Shadow diagnostic: "+label+" — "+state)
-    for line in decision_lines(result):
+    for line in decision_lines(result)+advance_lines(result):
         print(line)
     print("Controller execution is not positive candidate acceptance.")
-    return 0 if (all(state=="PASS" for _,state in rows) and result is not None
-                 and result.get("state")=="shadow") else 1
+    return 0 if observation_ok(rows,result) else 1
 
 if __name__=="__main__":
     sys.exit(main())
