@@ -77,8 +77,8 @@ def app_id(row):
     require(app is None or isinstance(app,dict) and ident(app.get("id")),"invalid transport")
     return None if app is None else app["id"]
 
-def native_bot_record(row):
-    """Only the exact hosted bot's unedited #48 transaction records."""
+def native_bot_record(row, *, root=ROOT, issue_number=ISSUE):
+    """Only the exact hosted bot's unedited local transaction records."""
     if not isinstance(row,dict):
         return False
     user=row.get("user")
@@ -91,12 +91,16 @@ def native_bot_record(row):
             and isinstance(body,str) and body.startswith(("tyr-native-integration:v1 ",ATTEMPT))):
         return False
     try:
-        location(row)
+        cid=row.get("id")
+        require(ident(cid) and row.get("issue_url")==root+"/issues/"+str(issue_number)
+                and row.get("url")==root+"/issues/comments/"+str(cid)
+                and row.get("created_at")==row.get("updated_at"),"comment source or edit mismatch")
+        grants.stamp(row.get("created_at"))
     except (ValueError,KeyError,TypeError,AttributeError):
         return False
     return True
 
-def comment_evidence(row):
+def comment_evidence(row, *, root=ROOT, issue_number=ISSUE):
     """Compare stable native identity and exact command bytes, not API decoration.
 
     Preserve missing vs null vs malformed transport, typed IDs, and all
@@ -115,14 +119,14 @@ def comment_evidence(row):
                            if isinstance(value,dict) else value)
     # GitHub recalculates association after this bot makes a contribution.
     # All other evidence stays exact; unrelated comments remain strict.
-    if native_bot_record(row):
+    if native_bot_record(row,root=root,issue_number=issue_number):
         evidence["author_association"]="NONE"
     # Canonical JSON distinguishes literal booleans from numeric IDs. Keep
     # the full raw body (not normalized JSON) in this in-memory comparison.
     return grants.canonical(evidence)
 
-def same_comment(left,right):
-    return comment_evidence(left)==comment_evidence(right)
+def same_comment(left,right,*,root=ROOT,issue_number=ISSUE):
+    return comment_evidence(left,root=root,issue_number=issue_number)==comment_evidence(right,root=root,issue_number=issue_number)
 
 def same_inventory(left,right):
     return set(left)==set(right) and all(same_comment(left[k],right[k]) for k in left)

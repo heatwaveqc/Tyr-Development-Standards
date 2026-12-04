@@ -45,20 +45,21 @@ def sha(value):
     require(isinstance(value, str) and SHA.fullmatch(value), "invalid CI object SHA")
     return value
 
-def validate_receipt(receipt, snapshot, *, profile=None):
+def validate_receipt(receipt, snapshot, *, profile=None,historical=False):
     """Validate persisted identity and exact snapshot binding, not live evidence."""
     require(isinstance(receipt, dict) and set(receipt) == RECEIPT_FIELDS
             and receipt["kind"] == "ordinary-pr"
             and snapshot["repository"] == (profile.repository if profile else REPO)
             and snapshot["target"] == (profile.target if profile else "main")
-            and receipt["context"] == (profile.context if profile else CONTEXT)
+            and (isinstance(receipt["context"],str) and 0<len(receipt["context"])<=200
+                 if profile and historical else receipt["context"] == (profile.context if profile else CONTEXT))
             and receipt["app_id"] == (profile.app_id if profile else APP_ID),
             "invalid ordinary receipt profile")
     require(all(positive(receipt[k]) for k in ("run_id", "run_attempt", "job_id",
                         "check_run_id", "check_suite_id", "workflow_id", "app_id"))
             and receipt["job_id"] == receipt["check_run_id"], "invalid native CI identity")
     sha(receipt["workflow_blob"])
-    if profile:
+    if profile and not historical:
         require(receipt["workflow_id"]==profile.workflow_id and receipt["workflow_blob"]==profile.workflow_blob,
                 "ordinary receipt reviewed gate mismatch")
     for k in ("head", "base", "candidate", "tree"):
