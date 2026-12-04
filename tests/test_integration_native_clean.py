@@ -302,6 +302,18 @@ class ControllerTests(unittest.TestCase):
         self.api.responses["/pulls/75"]=pr
         self.api.responses["/git/ref/heads/main"]={"object":{"sha":BASE}}
         return row,pr
+    def test_native_config_observation_does_not_construct_or_use_writer(self):
+        with patch.object(m.queue,"inventory",return_value={"rows":[ROW]}), \
+             patch.object(m,"evaluate",return_value=copy.deepcopy(PASS)):
+            result=m.run_once(self.api,POLICY,self.cfg,lambda _:b"",qa={"#48":[]},
+                              run_id=70,run_attempt=1,observe_only=True)
+            self.assertEqual(result["state"],"shadow")
+            with self.assertRaisesRegex(ValueError,"cannot have a writer"):
+                self.run_once(observe_only=True)
+        self.assertEqual(self.writer.calls,[])
+        self.assertEqual(self.api.responses["/issues/48/comments"],[])
+        self.assertEqual(result["results"][0]["snapshot"],SNAP)
+
     def test_shadow_reports_ready_stale_candidate_without_authority(self):
         self.cfg["mode"]="shadow"
         row,_=self.missing_fixture()
@@ -491,6 +503,28 @@ class TriggerTrustTests(unittest.TestCase):
         self.assertEqual(self.refresh(dict(env,GITHUB_RUN_ID="123456"),event),90)
         with self.assertRaisesRegex(m.TrustStop,"trust-refresh-replay"):
             self.refresh(dict(env,GITHUB_RUN_ATTEMPT="2"),event)
+    def test_execute_wakeup_is_distinct_from_read_only_refresh(self):
+        env,event,comment,cmd=self.refresh_fixture()
+        self.cfg["mode"]="native"
+        self.assertEqual(m.trusted(self.api,self.cfg,env,event,clock=lambda:self.now,
+                                   observe_only=True),90)
+        with self.assertRaises(m.TrustStop):
+            self.refresh(dict(env,TYR_NATIVE_INTEGRATION_ENABLED="true"),event)
+        cmd["intent"]="execute"
+        comment["body"]=m.EXECUTE_MARKER+json.dumps(cmd)
+        event["comment"]=copy.deepcopy(comment)
+        with self.assertRaises(m.TrustStop):
+            self.refresh(env,event)
+        enabled=dict(env,TYR_NATIVE_INTEGRATION_ENABLED="true")
+        self.assertEqual(self.refresh(enabled,event),90)
+        with self.assertRaises(m.TrustStop):
+            m.trusted(self.api,self.cfg,env,event,clock=lambda:self.now,observe_only=True)
+        with self.assertRaises(m.TrustStop):
+            self.refresh(dict(enabled,GITHUB_RUN_ATTEMPT="2"),event)
+        self.cfg["mode"]="shadow"
+        with self.assertRaises(m.TrustStop):
+            self.refresh(enabled,event)
+
     def test_refresh_rejects_wrong_event_issue_mode_or_stale_main(self):
         env,event,_,_=self.refresh_fixture()
         for altered in (dict(event,action="edited"),dict(event,issue=dict(event["issue"],id=101)),
@@ -578,3 +612,82 @@ class TriggerTrustTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class NativePilotBoundaryTests(unittest.TestCase):
+    def pilot_config(self):
+        cfg=configuration("native")
+        cfg.update(allowed_paths=["docs/integration-shadow-pilot.md"],
+                   integrator_ids=[22598785],allow_clean_advance=True,
+                   authorization={"mode":"issue-comment","issue_number":48,
+                                  "issue_id":6771650296,"allowed_app_ids":[None,1144995]},
+                   ledger={"issue_number":48,"issue_id":6771650296,
+                           "writer_id":41898282,"app_ids":[15368]})
+        return cfg
+
+    def test_mode_flag_and_exact_pilot_scope(self):
+        cfg=self.pilot_config()
+        env={"TYR_NATIVE_INTEGRATION_ENABLED":"true"}
+        self.assertTrue(m.native_opt_in(cfg,env))
+        for wrong in ({},{"TYR_NATIVE_INTEGRATION_ENABLED":"false"}):
+            with self.assertRaises(ValueError):
+                m.native_opt_in(cfg,wrong)
+        for key,value in (("mode","shadow"),("allowed_paths",["docs/other.md"]),
+                          ("integrator_ids",[41898282]),("allow_clean_advance",False),
+                          ("ledger",dict(cfg["ledger"],app_ids=[None,15368])),
+                          ("ledger",dict(cfg["ledger"],writer_id=22598785))):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                m.native_opt_in(dict(cfg,**{key:value}),env)
+        self.assertFalse(m.native_opt_in(dict(cfg,mode="shadow"),{}))
+
+    def test_native_checkpoint_bot_identity_and_exact_readback(self):
+        cfg=self.pilot_config()
+        api=API()
+        event={"kind":"advance-observed","key":"a"*64,"head":HEAD}
+        row={"id":1001,"user":{"id":41898282,"type":"Bot","login":"github-actions[bot]"},
+             "author_association":"NONE","performed_via_github_app":{"id":15368},
+             "issue_url":api.root+"/issues/48","url":api.root+"/issues/comments/1001",
+             "created_at":"2026-12-04T19:00:00Z","updated_at":"2026-12-04T19:00:00Z",
+             "body":m.event_body(event)}
+        writer=unittest.mock.Mock()
+        writer.record.return_value=copy.deepcopy(row)
+        api.responses["/issues/comments/1001"]=copy.deepcopy(row)
+        m.append(writer,api,cfg,event)
+        writer.record.assert_called_once_with(48,m.event_body(event))
+        for key,value in (("user",dict(row["user"],type="User")),
+                          ("user",dict(row["user"],login="other")),
+                          ("author_association","OWNER"),("performed_via_github_app",None),
+                          ("performed_via_github_app",{"id":True}),
+                          ("performed_via_github_app",{"id":1144995}),
+                          ("updated_at","2026-12-04T19:01:00Z")):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                m.parse_event(dict(row,**{key:value}),cfg,api)
+        api.responses["/issues/comments/1001"]=dict(row,created_at="2026-12-04T19:02:00Z",
+                                                    updated_at="2026-12-04T19:02:00Z")
+        with self.assertRaisesRegex(ValueError,"not durably observed"):
+            m.append(writer,api,cfg,event)
+        self.assertEqual(writer.record.call_count,2)
+
+    def test_native_output_is_bounded_and_uses_exact_receipt(self):
+        result={"state":"idle","results":[dict(PASS,reason="private grant prose")]*101,
+                "untrusted":"private response"}
+        out=m.bounded_output(result,70,1)
+        self.assertEqual(out["run_id"],70)
+        self.assertEqual(len(out["results"]),100)
+        self.assertTrue(out["truncated"])
+        self.assertEqual(out["results"][0]["snapshot"],SNAP)
+        self.assertEqual(out["results"][0]["receipt"]["job_id"],40)
+        self.assertNotIn("private",json.dumps(out))
+        self.assertNotIn("authorization",json.dumps(out))
+        invalid=dict(PASS,snapshot=dict(SNAP,tree="private"))
+        self.assertEqual(m.bounded_output({"state":"idle","results":[invalid]},70,1)
+                         ["results"][0]["state"],"hold")
+
+    def test_native_uses_hosted_proven_log_reader(self):
+        import integration_shadow_report as reporter
+        self.assertIs(m.read_native_log,reporter.read_native_log)
+        with patch.object(reporter.subprocess,"check_output",return_value=b"\x1b[32mraw") as call:
+            self.assertEqual(m.read_native_log(m.REPO,"test-token",40,ordinary.MAX_LOG),b"\x1b[32mraw")
+            self.assertIn("--allow-escape-sequences",call.call_args.args[0])
+            self.assertEqual(call.call_args.kwargs["timeout"],60)
+            self.assertEqual(call.call_args.kwargs["stderr"],reporter.subprocess.DEVNULL)
+

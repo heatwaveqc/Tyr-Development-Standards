@@ -200,7 +200,7 @@ def historical_receipt(api,binding,paths,cfg,read_log):
 def check_authority(api,binding,cfg,clock):
     return proof.authorize(api,binding,cfg["authorization"],cfg["integrator_ids"],clock())
 
-def plan(api,policy,cfg,clean,binding,read_log,qa,clock):
+def plan(api,policy,cfg,clean,binding,read_log,qa,clock,*,observe_only=False):
     b=original(binding)
     native.check_snapshot(b,ordinary.REPO,"main")
     require(b["policy"]==existing.digest({"integration":policy,"executor":cfg}),
@@ -227,7 +227,7 @@ def plan(api,policy,cfg,clean,binding,read_log,qa,clock):
     require(target(api)==base and pr_state(api,binding,b["head"])==pr
             and check_authority(api,binding,cfg,clock)==a,"advance evidence moved")
     planned={"authorization":a,"handoff":handoff,"proof":p,"receipt":old,"qa":obligations}
-    if cfg["mode"]=="shadow":
+    if cfg["mode"]=="shadow" or observe_only:
         # Report the exact queue inventory used by the proof, without
         # publishing any raw paths. No change to native checkpoint schema.
         require(queue_paths(api,pr,clean,cfg)==(own,queued)
@@ -306,8 +306,9 @@ def handoff_checker(record):
             return False
     return check
 
-def cycle(api,policy,cfg,clean,read_log,*,qa,run_id,run_attempt,writer,trust,clock,attempts,consumed):
-    enabled=cfg["mode"]=="native"
+def cycle(api,policy,cfg,clean,read_log,*,qa,run_id,run_attempt,writer,trust,clock,attempts,consumed,observe_only=False):
+    require(not observe_only or writer is None,"read-only advance cannot have a writer")
+    enabled=cfg["mode"]=="native" and not observe_only
     rows,used=records(api,cfg,clean)
     active=[(k,v) for k,v in rows.items() if v["stop"] is None and
             v["before"]["authorization"]["review_id"] not in consumed]
@@ -316,7 +317,8 @@ def cycle(api,policy,cfg,clean,read_log,*,qa,run_id,run_attempt,writer,trust,clo
     if not active:
         for binding in discover(api,cfg,clean,policy,used|consumed,clock):
             try:
-                planned=plan(api,policy,cfg,clean,binding,read_log,qa,clock)
+                planned=plan(api,policy,cfg,clean,binding,read_log,qa,clock,
+                             **({"observe_only":True} if observe_only else {}))
             except (ValueError,KeyError,TypeError,OSError,RuntimeError,subprocess.SubprocessError):
                 continue
             if not enabled:

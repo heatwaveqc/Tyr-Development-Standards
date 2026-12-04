@@ -375,8 +375,8 @@ def main():
         committed=subprocess.check_output(["git","-C",str(local),"show",rev+":"+rel],timeout=15)
         require(path.read_bytes()==committed,"uncommitted caller input")
     cfg=json.loads(cfg_path.read_text())
-    require(cfg["mode"]=="shadow" and os.environ.get("TYR_NATIVE_INTEGRATION_ENABLED")!="true",
-            "Shadow must never enter native mode")
+    require(cfg["mode"] in ("shadow","native") and os.environ.get("TYR_NATIVE_INTEGRATION_ENABLED")!="true",
+            "Shadow must never receive native opt-in")
     require(SHA.fullmatch(cfg["tooling_sha"]) and revision(tooling)==cfg["tooling_sha"],
             "unreviewed tooling checkout")
     sys.path.insert(0,str(tooling/"scripts"))
@@ -394,7 +394,7 @@ def main():
     rows=[]
     def trust():
         try:
-            refresh_id=clean.trusted(api,cfg,os.environ,event)
+            refresh_id=clean.trusted(api,cfg,os.environ,event,observe_only=True)
             if refresh_id is not None:
                 print("Tyr Shadow refresh: authenticated comment "+str(refresh_id)+"; read-only observation")
         except clean.TrustStop as exc:
@@ -419,7 +419,7 @@ def main():
             trust()
         return clean.run_once(api,policy,cfg,read_log,qa=qa,
                               run_id=int(os.environ["GITHUB_RUN_ID"]),
-                              run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+                              run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),observe_only=True)
     result=None
     if summary_probe(rows,"Trusted default-branch caller",trust):
         summary_probe(rows,"Ordinary live protection vs reviewed baseline",lambda:protection_diagnostic(api,cfg,clean.baseline))
