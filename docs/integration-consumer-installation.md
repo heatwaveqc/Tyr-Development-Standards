@@ -73,11 +73,10 @@ settings mutations, branch writes, builds or dispatches:
 python3 scripts/provision_native_integration.py \
   --config local-native.json --policy local-policy.json --qa local-qa.json \
   --settings-mirror local-settings.md --workflow-names workflow-names.json \
-  --tooling-sha REVIEWED_FULL_SOURCE_SHA --output staged-native
+  --tooling-sha cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4 --output staged-native
 ```
 
-Replace REVIEWED_FULL_SOURCE_SHA with the exact reviewed immutable source
-recorded in the adoption handoff. Config tooling_sha must match. Compare
+Initial reviewed adoption source: cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4. Config tooling_sha must match this pin; re-review a later pin before upgrading. Compare
 generated .github files with the consumer's existing files; integrate
 through its normal protected review. Do not overwrite unrelated queue,
 release, build or publication workflows. The generated caller binds local
@@ -136,3 +135,7 @@ No source-side tests can establish reusable-workflow visibility,
 hosted runner context, live effective rules or local grant authentication
 in an uninstalled repository. Those remain explicit downstream acceptance
 gates. Existing #48 cadence/closure belongs to Standards integrator.
+
+## Initial observed standalone gate inventory
+
+These are observed workflow blobs and job identities from successful hosted runs at the time of #103 coding, not substitutes for installation-time live readback. Library first: module-ci.yml workflow 437549996, blob fd36ed323e9c96966c667895b7948a31c64629aa, run 47025918101, context module / verify. Traders workflow 437550155/blob f95d93f159184c16839b8bdbe73bc2ecc797e337/run 47018505133 adds natural-spawn-static; Prefab workflow 437550894/blob 6763d78cf33d2bb713c76b0a91f14fc7c85e725c/run 46808120157 adds converter-fixtures; Utilities workflow 437551179/blob 3b425e92bf7fd09c4c7350b384f2e44cf77601f5/run 47013452489 adds tectonic-registry-check. Actual Traders PR #11 run 47016619614/job143947563461 corroborates auxiliary full candidate checkout logs. Use actual local workflow job step names and latest reviewed blob/ID. Do not assume current effective required checks from successful jobs alone.
