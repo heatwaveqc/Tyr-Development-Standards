@@ -1,0 +1,100 @@
+name: Tyr repository-local integration
+on:
+  workflow_call:
+    inputs:
+      tooling_sha:
+        type: string
+        required: true
+      operation:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  observe:
+    if: inputs.operation == 'observe'
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted caller
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: local
+      - name: Checkout immutable reviewed tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: ${{ inputs.tooling_sha }}
+          persist-credentials: false
+          path: tooling
+      - name: Run repository-local observe
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TOOLING_SHA: ${{ inputs.tooling_sha }}
+          TYR_NATIVE_INTEGRATION_ENABLED: 'false'
+        run: python3 -B tooling/scripts/integration_consumer.py --local local --tooling-sha "$TOOLING_SHA" --operation observe
+  execute:
+    if: inputs.operation == 'execute'
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+      pull-requests: write
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted caller
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: local
+      - name: Checkout immutable reviewed tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: ${{ inputs.tooling_sha }}
+          persist-credentials: false
+          path: tooling
+      - name: Run repository-local execute
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TOOLING_SHA: ${{ inputs.tooling_sha }}
+          TYR_NATIVE_INTEGRATION_ENABLED: ${{ vars.TYR_NATIVE_INTEGRATION_ENABLED }}
+        run: python3 -B tooling/scripts/integration_consumer.py --local local --tooling-sha "$TOOLING_SHA" --operation execute
+  revoke:
+    if: inputs.operation == 'revoke'
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted caller
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: local
+      - name: Checkout immutable reviewed tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: ${{ inputs.tooling_sha }}
+          persist-credentials: false
+          path: tooling
+      - name: Run repository-local revoke
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TOOLING_SHA: ${{ inputs.tooling_sha }}
+          TYR_NATIVE_INTEGRATION_ENABLED: 'false'
+        run: python3 -B tooling/scripts/integration_consumer.py --local local --tooling-sha "$TOOLING_SHA" --operation revoke
