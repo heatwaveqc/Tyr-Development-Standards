@@ -31,8 +31,8 @@ def revision(path):
 class ProbeHold(ValueError):
     """Only locally generated diagnostic codes, never arbitrary API prose."""
 
-def read_native_log(repo, token, jid, max_log):
-    require(repo=="heatwaveqc/Tyr-Development-Standards" and type(jid) is int and jid>0,
+def read_native_log(repo, token, jid, max_log,*,profile=None):
+    require(repo==(profile.repository if profile else "heatwaveqc/Tyr-Development-Standards") and type(jid) is int and jid>0,
             "invalid native job identity")
     try:
         raw=subprocess.check_output(
