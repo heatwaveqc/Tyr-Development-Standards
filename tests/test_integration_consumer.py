@@ -258,6 +258,47 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(text.count("actions/checkout@11d5960a326750d5838078e36cf38b85af677262"),6)
         self.assertEqual(text.count("repository: heatwaveqc/Tyr-Development-Standards"),3)
 
+class CommittedStartupTests(unittest.TestCase):
+    def test_verified_local_inputs_and_exact_tooling_checkout(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            local,tooling=root/"local",root/"tooling"
+            local.mkdir()
+            tooling.mkdir()
+            def commit(repo):
+                def git(*args):
+                    return subprocess.check_output(["git","-C",str(repo),*args],
+                                                   stderr=subprocess.DEVNULL).decode().strip()
+                git("init")
+                git("add",".")
+                git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","fixture")
+                return git("rev-parse","HEAD")
+            (tooling/"fixture").write_text("immutable reviewed source")
+            pin=commit(tooling)
+            f,cfg,policy,env,event=setup()
+            cfg.update(mode="shadow",tooling_sha=pin)
+            text=settings()
+            files=provision.render(cfg,policy,{"#12":[]},text,{"module-ci.yml":"Module CI"},pin)
+            files["docs/repository-settings.md"]=text
+            for name,content in files.items():
+                p=local/name
+                p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_text(content)
+            env["GITHUB_SHA"]=commit(local)
+            raw,loaded,profile,effective,qa,md=consumer.local_inputs(local,tooling,pin,env)
+            self.assertEqual(profile.repository,REPO)
+            self.assertEqual(raw["tooling_sha"],pin)
+            self.assertEqual(loaded,policy)
+            self.assertEqual(qa,{"#12":[]})
+            self.assertIs(effective["baseline"]["merge_setting_receipt"]["value"],True)
+            with self.assertRaises(ValueError):
+                consumer.local_inputs(local,tooling,"2"*40,env)
+            (local/".github/integration-qa.json").write_text("{}")
+            with self.assertRaises(ValueError):
+                consumer.local_inputs(local,tooling,pin,env)
+
 class PreToolingGuardTests(unittest.TestCase):
     def test_guard_checks_committed_pin_before_executable_checkout(self):
         import os
