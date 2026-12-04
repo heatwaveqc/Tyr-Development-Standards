@@ -724,7 +724,9 @@ def context_id(env,key):
                   "trust-schedule-context")
     return int(raw)
 
-def scheduled_trust(api,cfg,env,event):
+def scheduled_trust(api,cfg,env,event,*,profile=None,schedule=SCHEDULE):
+    repo_name=profile.repository if profile else REPO
+    default=profile.default_branch if profile else TARGET
     rid=context_id(env,"GITHUB_RUN_ID")
     attempt=context_id(env,"GITHUB_RUN_ATTEMPT")
     repo_id=context_id(env,"GITHUB_REPOSITORY_ID")
@@ -741,16 +743,16 @@ def scheduled_trust(api,cfg,env,event):
     except (OSError,ValueError,KeyError,TypeError,RuntimeError):
         raise TrustStop("trust-schedule-readback") from None
     def same_repo(value):
-        return (isinstance(value,dict) and value.get("full_name")==REPO
+        return (isinstance(value,dict) and value.get("full_name")==repo_name
                 and ident(value.get("id")) and value["id"]==repo_id)
-    trust_require(same_repo(repo) and repo.get("default_branch")==TARGET,
+    trust_require(same_repo(repo) and repo.get("default_branch")==default,
                   "trust-schedule-repository")
     trust_require(isinstance(workflow,dict) and ident(workflow.get("id"))
                   and workflow.get("path")==path and workflow.get("state")=="active",
                   "trust-schedule-workflow")
     trust_require(isinstance(run,dict) and ident(run.get("id")) and run["id"]==rid
                   and ident(run.get("run_attempt")) and run["run_attempt"]==attempt
-                  and run.get("event")=="schedule" and run.get("head_branch")==TARGET
+                  and run.get("event")=="schedule" and run.get("head_branch")==default
                   and run.get("head_sha")==env.get("GITHUB_SHA")
                   and run.get("path")==path and run.get("workflow_id")==workflow["id"]
                   and run.get("status")=="in_progress"
@@ -767,20 +769,20 @@ def scheduled_trust(api,cfg,env,event):
     # GitHub lists schedule webhook payload as N/A. Absence is allowed;
     # if fields are actually present, they must not contradict native data.
     if "schedule" in event:
-        trust_require(event["schedule"]==SCHEDULE,"trust-schedule-payload")
+        trust_require(event["schedule"]==schedule,"trust-schedule-payload")
     if "repository" in event:
         payload=event["repository"]
         trust_require(isinstance(payload,dict)
-                      and payload.get("full_name")==REPO
+                      and payload.get("full_name")==repo_name
                       and ("id" not in payload or (ident(payload["id"]) and payload["id"]==repo_id))
-                      and ("default_branch" not in payload or payload["default_branch"]==TARGET),
+                      and ("default_branch" not in payload or payload["default_branch"]==default),
                       "trust-schedule-payload")
     if "sender" in event:
         sender=event["sender"]
         trust_require(isinstance(sender,dict) and ident(sender.get("id"))
                       and sender["id"]==actor_id and sender.get("login")==actor,
                       "trust-schedule-payload")
-    for key,want in (("ref","refs/heads/main"),("sha",env.get("GITHUB_SHA")),
+    for key,want in (("ref","refs/heads/"+default),("sha",env.get("GITHUB_SHA")),
                      ("after",env.get("GITHUB_SHA")),("event","schedule")):
         trust_require(key not in event or event[key]==want,"trust-schedule-payload")
     trust_require("workflow_run" not in event,"trust-schedule-payload")
@@ -789,11 +791,12 @@ REFRESH_MARKER = "tyr-integration-refresh:v1 "
 EXECUTE_MARKER = "tyr-integration-execute:v1 "
 REFRESH_LEASE = timedelta(hours=2)
 
-def refresh_comment(row,cfg,cid,now,*,execute=False):
+def refresh_comment(row,cfg,cid,now,*,execute=False,profile=None):
+    repo=profile.repository if profile else REPO
     marker=EXECUTE_MARKER if execute else REFRESH_MARKER
     intent="execute" if execute else "observe"
     control=cfg["authorization"]
-    root="https://api.github.com/repos/"+REPO
+    root="https://api.github.com/repos/"+repo
     trust_require(isinstance(row,dict) and ident(row.get("id")) and row["id"]==cid
                   and row.get("issue_url")==root+"/issues/"+str(control["issue_number"])
                   and row.get("url")==root+"/issues/comments/"+str(cid),
@@ -818,7 +821,7 @@ def refresh_comment(row,cfg,cid,now,*,execute=False):
     except (ValueError,TypeError):
         raise TrustStop("trust-refresh-command") from None
     trust_require(isinstance(cmd,dict) and set(cmd)=={"intent","repository","issue_id","expires"}
-                  and cmd["intent"]==intent and cmd["repository"]==REPO
+                  and cmd["intent"]==intent and cmd["repository"]==repo
                   and ident(cmd["issue_id"]) and cmd["issue_id"]==control["issue_id"],
                   "trust-refresh-command")
     try:
@@ -831,7 +834,9 @@ def refresh_comment(row,cfg,cid,now,*,execute=False):
     return (cid,row["issue_url"],row["url"],body,row["created_at"],row["updated_at"],
             user["id"],user["type"],user["login"],row["author_association"],app_id)
 
-def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
+def refresh_trust(api,cfg,env,event,clock,*,observe_only=False,profile=None):
+    repo=profile.repository if profile else REPO
+    default=profile.default_branch if profile else TARGET
     # Read-only wakeups never enter the native writer. Execute is a distinct
     # request for a cycle, not a grant, and still requires local opt-in.
     execute=cfg["mode"]=="native" and not observe_only
@@ -845,7 +850,7 @@ def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
         trust_require(env.get("TYR_NATIVE_INTEGRATION_ENABLED")!="true","trust-refresh-mode")
     trust_require(env.get("GITHUB_RUN_ATTEMPT")=="1","trust-refresh-replay")
     control=cfg["authorization"]
-    trust_require(control.get("mode")=="issue-comment" and api.root=="https://api.github.com/repos/"+REPO,
+    trust_require(control.get("mode")=="issue-comment" and api.root=="https://api.github.com/repos/"+repo,
                   "trust-refresh-issue")
     issue=event.get("issue")
     comment=event.get("comment")
@@ -859,7 +864,7 @@ def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
     try:
         grants.issue_identity(api,control,api.root)
         live=api.get("/issues/comments/"+str(cid))
-        evidence=refresh_comment(live,cfg,cid,clock(),execute=execute)
+        evidence=refresh_comment(live,cfg,cid,clock(),execute=execute,**({"profile":profile} if profile else {}))
         # The webhook selects the exact created command. Native fields, not
         # optional event decoration, determine actor/transport authorization.
         trust_require(comment.get("body")==evidence[3]
@@ -878,57 +883,70 @@ def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
             trust_require((app is None and evidence[10] is None)
                           or (isinstance(app,dict) and ident(app.get("id")) and app["id"]==evidence[10]),
                           "trust-refresh-transport")
-        again=refresh_comment(api.get("/issues/comments/"+str(cid)),cfg,cid,clock(),execute=execute)
+        again=refresh_comment(api.get("/issues/comments/"+str(cid)),cfg,cid,clock(),execute=execute,**({"profile":profile} if profile else {}))
         trust_require(again==evidence,"trust-refresh-comment")
         grants.issue_identity(api,control,api.root)
     except TrustStop:
         raise
     except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError):
         raise TrustStop("trust-refresh-readback") from None
-    trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+    trust_require(api.get("/git/ref/heads/"+quote(default,safe="/"))["object"]["sha"]==env["GITHUB_SHA"],
                   "trust-live-main")
     return cid
 
-def trusted(api,cfg,env,event,*,clock=utc,observe_only=False):
-    trust_require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
-                  and env.get("GITHUB_WORKFLOW_REF")==REPO+"/.github/workflows/"+cfg["caller"]+"@refs/heads/main"
+def trusted(api,cfg,env,event,*,clock=utc,observe_only=False,profile=None,schedule=SCHEDULE):
+    repo_name=profile.repository if profile else REPO
+    default=profile.default_branch if profile else TARGET
+    scope={"profile":profile} if profile else {}
+    trust_require(env.get("GITHUB_REPOSITORY")==repo_name and env.get("GITHUB_REF")=="refs/heads/"+default
+                  and env.get("GITHUB_WORKFLOW_REF")==repo_name+"/.github/workflows/"+cfg["caller"]+"@refs/heads/"+default
                   and isinstance(env.get("GITHUB_SHA"),str)
                   and re.fullmatch(r"[0-9a-f]{40}",env["GITHUB_SHA"]),
                   "trust-context")
-    trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+    trust_require(api.get("/git/ref/heads/"+quote(default,safe="/"))["object"]["sha"]==env["GITHUB_SHA"],
                   "trust-live-main")
     kind=env.get("GITHUB_EVENT_NAME")
     trust_require(kind in ("schedule","workflow_dispatch","workflow_run","issue_comment"),"trust-trigger")
     trust_require(isinstance(event,dict),"trust-payload")
     if kind=="schedule":
-        scheduled_trust(api,cfg,env,event)
+        scheduled_trust(api,cfg,env,event,**(dict(scope,schedule=schedule) if profile else {}))
         # Recheck main after the metadata reads.
-        trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+        trust_require(api.get("/git/ref/heads/"+quote(default,safe="/"))["object"]["sha"]==env["GITHUB_SHA"],
                       "trust-live-main")
         return
     repo=event.get("repository")
     sender=event.get("sender")
-    trust_require(isinstance(repo,dict) and repo.get("full_name")==REPO
-                  and repo.get("default_branch")==TARGET,"trust-webhook-repository")
+    trust_require(isinstance(repo,dict) and repo.get("full_name")==repo_name
+                  and repo.get("default_branch")==default,"trust-webhook-repository")
     trust_require(isinstance(sender,dict) and ident(sender.get("id"))
                   and sender.get("login")==env.get("GITHUB_ACTOR"),"trust-webhook-sender")
     if kind=="issue_comment":
-        return refresh_trust(api,cfg,env,event,clock,observe_only=observe_only)
+        return refresh_trust(api,cfg,env,event,clock,observe_only=observe_only,**scope)
+    if profile:
+        trust_require(profile.repository_matches(repo),"trust-webhook-repository")
     if kind=="workflow_run":
         run=event.get("workflow_run",{})
         trust_require(isinstance(run,dict) and event.get("action")=="completed"
                 and run.get("status")=="completed"
-                and run.get("event") in ("pull_request","workflow_dispatch")
-                and isinstance(run.get("path"),str) and run["path"].split("@")[0]==ordinary.PATH
+                and run.get("event") in (("pull_request",) if profile else ("pull_request","workflow_dispatch"))
+                and isinstance(run.get("path"),str) and run["path"].split("@")[0] in ({".github/workflows/"+g.workflow for g in profile.gates} if profile else {ordinary.PATH})
                 and isinstance(run.get("head_repository"),dict)
-                and run["head_repository"].get("full_name")==REPO,
+                and run["head_repository"].get("full_name")==repo_name,
                 "trust-ci-completion")
+        if profile:
+            trust_require(profile.repository_matches(run.get("head_repository"))
+                          and any(run.get("workflow_id")==g.workflow_id and run["path"].split("@")[0]==".github/workflows/"+g.workflow for g in profile.gates),
+                          "trust-ci-completion")
 
-def native_opt_in(cfg,env):
+def native_opt_in(cfg,env,*,profile=None):
     """The reviewed local pilot is exact-current only, with literal job opt-in."""
     enabled=env.get("TYR_NATIVE_INTEGRATION_ENABLED")=="true"
     require((cfg["mode"]=="native")==enabled,"native mode/opt-in mismatch")
-    if enabled:
+    if enabled and profile:
+        require(cfg["repository"]==profile.repository and cfg["target"]==profile.target
+                and cfg["allow_clean_advance"] is False and cfg["caller"]=="native-clean.yml",
+                "consumer native scope mismatch")
+    elif enabled:
         require(cfg["ledger"]=={"issue_number":48,"issue_id":6771650296,
                                 "writer_id":PILOT_LEDGER_WRITER,"app_ids":[PILOT_LEDGER_APP]}
                 and cfg["integrator_ids"]==[22598785]
