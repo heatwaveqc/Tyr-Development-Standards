@@ -55,19 +55,25 @@ def parse(body,marker,fields,limit):
     require(isinstance(data,dict) and set(data)==fields,"invalid command fields")
     return data
 
-def config(raw):
-    require(raw.get("repository")==REPO and raw.get("target")=="main","invalid repository config")
+def config(raw,*,profile=None):
+    repo=profile.repository if profile else REPO
+    target=profile.target if profile else "main"
+    require(raw.get("repository")==repo and raw.get("target")==target,"invalid repository config")
     c=grants.validate_config(raw["authorization"])
     ids=raw["integrator_ids"]
-    require(c["mode"]=="issue-comment" and c["issue_number"]==ISSUE and c["issue_id"]==ISSUE_ID
+    require(c["mode"]=="issue-comment" and (profile is not None or (c["issue_number"]==ISSUE and c["issue_id"]==ISSUE_ID))
             and isinstance(ids,list) and 0<len(ids)<=50 and all(ident(i) for i in ids)
             and len(set(ids))==len(ids),"invalid revocation authority")
+    if profile:
+        require(raw.get("allow_clean_advance") is False and BOT_ID not in ids
+                and raw["ledger"]["issue_number"]==c["issue_number"]
+                and raw["ledger"]["issue_id"]==c["issue_id"]!=ISSUE_ID,"consumer revocation authority mismatch")
     return c,ids
 
-def location(row):
+def location(row,*,root=ROOT,issue_number=ISSUE):
     cid=row.get("id")
-    require(ident(cid) and row.get("issue_url")==ROOT+"/issues/"+str(ISSUE)
-            and row.get("url")==ROOT+"/issues/comments/"+str(cid),"comment source mismatch")
+    require(ident(cid) and row.get("issue_url")==root+"/issues/"+str(issue_number)
+            and row.get("url")==root+"/issues/comments/"+str(cid),"comment source mismatch")
     require(row.get("created_at")==row.get("updated_at"),"edited comment")
     return grants.stamp(row.get("created_at"))
 
@@ -77,8 +83,8 @@ def app_id(row):
     require(app is None or isinstance(app,dict) and ident(app.get("id")),"invalid transport")
     return None if app is None else app["id"]
 
-def native_bot_record(row):
-    """Only the exact hosted bot's unedited #48 transaction records."""
+def native_bot_record(row, *, root=ROOT, issue_number=ISSUE):
+    """Only the exact hosted bot's unedited local transaction records."""
     if not isinstance(row,dict):
         return False
     user=row.get("user")
@@ -91,12 +97,16 @@ def native_bot_record(row):
             and isinstance(body,str) and body.startswith(("tyr-native-integration:v1 ",ATTEMPT))):
         return False
     try:
-        location(row)
+        cid=row.get("id")
+        require(ident(cid) and row.get("issue_url")==root+"/issues/"+str(issue_number)
+                and row.get("url")==root+"/issues/comments/"+str(cid)
+                and row.get("created_at")==row.get("updated_at"),"comment source or edit mismatch")
+        grants.stamp(row.get("created_at"))
     except (ValueError,KeyError,TypeError,AttributeError):
         return False
     return True
 
-def comment_evidence(row):
+def comment_evidence(row, *, root=ROOT, issue_number=ISSUE):
     """Compare stable native identity and exact command bytes, not API decoration.
 
     Preserve missing vs null vs malformed transport, typed IDs, and all
@@ -115,17 +125,17 @@ def comment_evidence(row):
                            if isinstance(value,dict) else value)
     # GitHub recalculates association after this bot makes a contribution.
     # All other evidence stays exact; unrelated comments remain strict.
-    if native_bot_record(row):
+    if native_bot_record(row,root=root,issue_number=issue_number):
         evidence["author_association"]="NONE"
     # Canonical JSON distinguishes literal booleans from numeric IDs. Keep
     # the full raw body (not normalized JSON) in this in-memory comparison.
     return grants.canonical(evidence)
 
-def same_comment(left,right):
-    return comment_evidence(left)==comment_evidence(right)
+def same_comment(left,right,*,root=ROOT,issue_number=ISSUE):
+    return comment_evidence(left,root=root,issue_number=issue_number)==comment_evidence(right,root=root,issue_number=issue_number)
 
-def same_inventory(left,right):
-    return set(left)==set(right) and all(same_comment(left[k],right[k]) for k in left)
+def same_inventory(left,right,**scope):
+    return set(left)==set(right) and all(same_comment(left[k],right[k],**scope) for k in left)
 
 FAILURES=(ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError)
 
@@ -141,32 +151,40 @@ def observe(stage,fn):
     except FAILURES:
         raise StageStop(stage) from None
 
-def request(row,cfg,ids,now):
-    issued=location(row)
+def request(row,cfg,ids,now,*,profile=None):
+    repo=profile.repository if profile else REPO
+    issue=cfg["issue_number"] if profile else ISSUE
+    issue_id=cfg["issue_id"] if profile else ISSUE_ID
+    scope={"root":profile.root,"issue_number":issue} if profile else {}
+    issued=location(row,**scope)
     user=row.get("user") or {}
     require(ident(user.get("id")) and user["id"] in ids and user.get("type")=="User"
             and row.get("author_association") in grants.ASSOCIATIONS
             and app_id(row) in cfg["allowed_app_ids"],"unauthorized requester")
     data=parse(row.get("body"),MARKER,REQUEST_FIELDS,2000)
-    require(data["intent"]=="revoke" and data["repository"]==REPO
-            and type(data["issue_number"]) is int and data["issue_number"]==ISSUE
-            and type(data["issue_id"]) is int and data["issue_id"]==ISSUE_ID
+    require(data["intent"]=="revoke" and data["repository"]==repo
+            and type(data["issue_number"]) is int and data["issue_number"]==issue
+            and type(data["issue_id"]) is int and data["issue_id"]==issue_id
             and ident(data["grant_id"]) and data["grant_id"]<row["id"]
             and hash_value(data["grant_digest"]),"invalid revocation target")
     expiry=grants.stamp(data["expires"])
     require(issued<=now<expiry<=issued+LEASE,"expired or invalid revocation request")
     return {"request_id":row["id"],"request_digest":digest(row["body"]),
             "grant_id":data["grant_id"],"grant_digest":data["grant_digest"],
-            "requester_id":user["id"],"repository":REPO,"issue_id":ISSUE_ID}
+            "requester_id":user["id"],"repository":repo,"issue_id":issue_id}
 
-def target(row,attempt,cfg,ids,now):
+def target(row,attempt,cfg,ids,now,*,profile=None):
+    repo=profile.repository if profile else REPO
+    branch=profile.target if profile else "main"
+    root=profile.root if profile else ROOT
     require(row.get("id")==attempt["grant_id"] and digest(row.get("body"))==attempt["grant_digest"],
             "target grant digest mismatch")
     data=parse(row["body"],grants.MARKER,{"intent","binding","expires","review"},grants.MAX_COMMAND)
     binding=data["binding"]
     require(isinstance(binding,dict),"grant binding missing")
-    native.check_snapshot({k:v for k,v in binding.items() if k!="advance"},REPO,"main")
+    native.check_snapshot({k:v for k,v in binding.items() if k!="advance"},repo,branch)
     if "advance" in binding:
+        require(not profile,"consumer advancement not authorized")
         a=binding["advance"]
         require(isinstance(a,dict) and set(a)=={"mode","branch","delta","max_advances"}
                 and a["mode"]=="one-clean-target-advance" and type(a["max_advances"]) is int
@@ -175,36 +193,41 @@ def target(row,attempt,cfg,ids,now):
                 and hash_value(a["delta"]),"invalid advancement grant")
     # Existing native control verifier authenticates original grant's scope,
     # author, transport, unedited body, review, and unexpired lease.
-    return grants.comment_grant(row,binding,cfg,ids,now,ROOT)
+    return grants.comment_grant(row,binding,cfg,ids,now,root)
 
-def checkpoint_data(row):
+def checkpoint_data(row,*,profile=None,cfg=None):
+    repo=profile.repository if profile else REPO
+    issue_id=cfg["issue_id"] if profile else ISSUE_ID
+    scope={"root":profile.root,"issue_number":cfg["issue_number"]} if profile else {}
     user=row.get("user") or {}
     if user.get("id")!=BOT_ID:
         return None
     if not isinstance(row.get("body"),str) or not row["body"].startswith(ATTEMPT):
         return None
-    location(row)
-    require(user.get("login")=="github-actions[bot]" and user.get("type")=="Bot"
+    location(row,**scope)
+    require((not profile or native_bot_record(row,**scope)) and user.get("login")=="github-actions[bot]" and user.get("type")=="Bot"
             and app_id(row) in BOT_APP_IDS,"untrusted revocation checkpoint")
     value=parse(row["body"],ATTEMPT,ATTEMPT_FIELDS,2000)
-    require(value["repository"]==REPO and type(value["issue_id"]) is int and value["issue_id"]==ISSUE_ID
+    require(value["repository"]==repo and type(value["issue_id"]) is int and value["issue_id"]==issue_id
             and all(ident(value[k]) for k in ("request_id","grant_id","requester_id"))
             and value["grant_id"]<value["request_id"]<row["id"]
             and all(hash_value(value[k]) for k in ("request_digest","grant_digest")),
             "invalid revocation checkpoint")
     return value
 
-def inventory(api,cfg):
-    require(api.root==ROOT,"repository mismatch")
-    count=observe("inventory-identity-before",lambda:grants.issue_identity(api,cfg,ROOT))
-    rows=observe("inventory-pagination",lambda:list(api.pages("/issues/"+str(ISSUE)+"/comments")))
+def inventory(api,cfg,*,profile=None):
+    root=profile.root if profile else ROOT
+    issue=cfg["issue_number"] if profile else ISSUE
+    require(api.root==root,"repository mismatch")
+    count=observe("inventory-identity-before",lambda:grants.issue_identity(api,cfg,root))
+    rows=observe("inventory-pagination",lambda:list(api.pages("/issues/"+str(issue)+"/comments")))
     if not (len(rows)<=grants.MAX_COMMENTS
             and all(isinstance(c,dict) and ident(c.get("id")) for c in rows)
             and len({c["id"] for c in rows})==len(rows)):
         raise StageStop("inventory-invalid-membership")
     if len(rows)!=count:
         raise StageStop("inventory-count-mismatch")
-    after=observe("inventory-identity-after",lambda:grants.issue_identity(api,cfg,ROOT))
+    after=observe("inventory-identity-after",lambda:grants.issue_identity(api,cfg,root))
     if after!=count:
         raise StageStop("inventory-count-changed")
     return {c["id"]:c for c in rows}
@@ -229,26 +252,28 @@ def require_direct_absence(api,cid,stage):
         raise StageStop(stage+"-unavailable") from None
     raise StageStop(stage+"-visible")
 
-def absence_once(api,cfg,cid,receipt):
+def absence_once(api,cfg,cid,receipt,*,profile=None):
+    scope={"profile":profile} if profile else {}
+    comparison={"root":profile.root,"issue_number":cfg["issue_number"]} if profile else {}
     # Direct and complete list views can converge at different times.
     # Require two complete, count-bracketed matching inventories between
     # independent direct 404s. A 404 by itself is never evidence of success.
     require_direct_absence(api,cid,"absence-direct")
-    first=inventory(api,cfg)
+    first=inventory(api,cfg,**scope)
     if cid in first:
         raise StageStop("absence-target-listed")
-    second=inventory(api,cfg)
+    second=inventory(api,cfg,**scope)
     if cid in second:
         raise StageStop("absence-target-listed")
-    if not same_inventory(first,second):
+    if not same_inventory(first,second,**comparison):
         raise StageStop("absence-inventory-changed")
     if receipt is not None:
         key=receipt["id"]
-        if key not in second or not same_comment(second[key],receipt):
+        if key not in second or not same_comment(second[key],receipt,**comparison):
             raise StageStop("absence-checkpoint-missing-or-changed")
     require_direct_absence(api,cid,"absence-final-direct")
 
-def reconcile_absence(api,cfg,cid,attempt,*,success,hold,receipt=None,pause=time.sleep):
+def reconcile_absence(api,cfg,cid,attempt,*,success,hold,receipt=None,pause=time.sleep,profile=None):
     # Retry only GETs, within a small fixed budget. No writer is reachable
     # from this function, including when the DELETE outcome was ambiguous.
     stage="absence-observation-unavailable"
@@ -256,7 +281,7 @@ def reconcile_absence(api,cfg,cid,attempt,*,success,hold,receipt=None,pause=time
         if delay:
             pause(delay)
         try:
-            absence_once(api,cfg,cid,receipt)
+            absence_once(api,cfg,cid,receipt,**({"profile":profile} if profile else {}))
             return dict(result(success,attempt),readback_attempts=number)
         except StageStop as exc:
             stage=exc.stage
@@ -270,14 +295,17 @@ def result(state,attempt=None):
         out.update(attempt)
     return out
 
-def run_once(api,writer,raw,trust,*,clock=utc,request_id=None,pause=time.sleep):
-    cfg,ids=observe("control-config",lambda:config(raw))
+def run_once(api,writer,raw,trust,*,clock=utc,request_id=None,pause=time.sleep,profile=None):
+    scope={"profile":profile} if profile else {}
+    cfg,ids=observe("control-config",lambda:config(raw,**scope))
+    comparison={"root":profile.root,"issue_number":cfg["issue_number"]} if profile else {}
+    checkpoint_scope=dict(scope,cfg=cfg) if profile else {}
     observe("initial-trust",trust)
-    rows=observe("initial-inventory",lambda:inventory(api,cfg))
+    rows=observe("initial-inventory",lambda:inventory(api,cfg,**scope))
     attempts={}
     def read_attempts():
         for row in rows.values():
-            a=checkpoint_data(row)
+            a=checkpoint_data(row,**checkpoint_scope)
             if a is not None:
                 require(a["grant_id"] not in attempts,"duplicate revocation checkpoint")
                 attempts[a["grant_id"]]=row
@@ -289,14 +317,14 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None,pause=time.sleep):
         if not isinstance(row.get("body"),str) or not row["body"].startswith(MARKER):
             continue
         try:
-            a=request(row,cfg,ids,clock())
+            a=request(row,cfg,ids,clock(),**scope)
         except (ValueError,TypeError,KeyError,AttributeError):
             last={"state":"invalid-or-expired-request","request_id":rid}
             continue
         cid=a["grant_id"]
         if cid not in rows:
             last=reconcile_absence(api,cfg,cid,a,success="absent-confirmed",
-                                   hold="hold-absence-unknown",receipt=attempts.get(cid),pause=pause)
+                                   hold="hold-absence-unknown",receipt=attempts.get(cid),pause=pause,**scope)
             continue
         if cid in attempts:
             # Even a fresh request cannot blindly retry a prior ambiguous
@@ -305,7 +333,7 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None,pause=time.sleep):
             continue
         grant=rows[cid]
         try:
-            target(grant,a,cfg,ids,clock())
+            target(grant,a,cfg,ids,clock(),**scope)
         except (ValueError,TypeError,KeyError,AttributeError):
             last=result("hold-invalid-target",a)
             continue
@@ -315,15 +343,15 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None,pause=time.sleep):
         try:
             trust()
             stage="pre-attempt-inventory"
-            require(same_inventory(inventory(api,cfg),rows),"inventory changed")
+            require(same_inventory(inventory(api,cfg,**scope),rows,**comparison),"inventory changed")
             stage="pre-attempt-request"
             live_req=direct(api,rid)
-            require(same_comment(live_req,row) and request(live_req,cfg,ids,clock())==a,
+            require(same_comment(live_req,row,**comparison) and request(live_req,cfg,ids,clock(),**scope)==a,
                     "request changed")
             stage="pre-attempt-target"
             live_grant=direct(api,cid)
-            require(same_comment(live_grant,grant),"target changed")
-            target(live_grant,a,cfg,ids,clock())
+            require(same_comment(live_grant,grant,**comparison),"target changed")
+            target(live_grant,a,cfg,ids,clock(),**scope)
         except FAILURES:
             return dict(result("hold-pre-attempt",a),stage=stage)
         # A lost/invalid checkpoint response never permits DELETE in this run.
@@ -332,27 +360,27 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None,pause=time.sleep):
         try:
             receipt=writer.checkpoint(a)
             stage="checkpoint-identity"
-            require(checkpoint_data(receipt)==a,"checkpoint identity mismatch")
+            require(checkpoint_data(receipt,**checkpoint_scope)==a,"checkpoint identity mismatch")
             stage="checkpoint-readback"
             live_receipt=direct(api,receipt["id"])
-            require(same_comment(live_receipt,receipt) and checkpoint_data(live_receipt)==a,
+            require(same_comment(live_receipt,receipt,**comparison) and checkpoint_data(live_receipt,**checkpoint_scope)==a,
                     "checkpoint readback mismatch")
             stage="checkpoint-inventory"
-            current=inventory(api,cfg)
+            current=inventory(api,cfg,**scope)
             require(receipt["id"] not in rows and set(current)==set(rows)|{receipt["id"]}
-                    and same_comment(current[receipt["id"]],receipt)
-                    and all(same_comment(current[k],v) for k,v in rows.items()),
+                    and same_comment(current[receipt["id"]],receipt,**comparison)
+                    and all(same_comment(current[k],v,**comparison) for k,v in rows.items()),
                     "checkpoint inventory changed")
             stage="pre-delete-trust"
             trust()
             stage="pre-delete-request"
             live_req=direct(api,rid)
-            require(same_comment(live_req,row) and request(live_req,cfg,ids,clock())==a,
+            require(same_comment(live_req,row,**comparison) and request(live_req,cfg,ids,clock(),**scope)==a,
                     "request changed after checkpoint")
             stage="pre-delete-target"
             live_grant=direct(api,cid)
-            require(same_comment(live_grant,grant),"target changed after checkpoint")
-            target(live_grant,a,cfg,ids,clock())
+            require(same_comment(live_grant,grant,**comparison),"target changed after checkpoint")
+            target(live_grant,a,cfg,ids,clock(),**scope)
         except FAILURES:
             return dict(result("hold-checkpoint-or-input-uncertain",a),stage=stage)
         # Native API has no conditional-body DELETE guarantee. The exact
@@ -361,9 +389,9 @@ def run_once(api,writer,raw,trust,*,clock=utc,request_id=None,pause=time.sleep):
             writer.delete_grant(cid)
         except (ValueError,OSError,RuntimeError):
             return reconcile_absence(api,cfg,cid,a,success="absent-confirmed-after-uncertain-delete",
-                                     hold="hold-delete-uncertain",receipt=receipt,pause=pause)
+                                     hold="hold-delete-uncertain",receipt=receipt,pause=pause,**scope)
         return reconcile_absence(api,cfg,cid,a,success="revoked",
-                                 hold="hold-delete-readback",receipt=receipt,pause=pause)
+                                 hold="hold-delete-readback",receipt=receipt,pause=pause,**scope)
     return last
 
 class NoRedirect(HTTPRedirectHandler):
@@ -371,20 +399,23 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 class API(queue.API):
-    def __init__(self,token):
-        super().__init__(REPO,token)
+    def __init__(self,token,*,profile=None,issue_number=ISSUE):
+        require(ident(issue_number),"invalid local issue")
+        super().__init__(profile.repository if profile else REPO,token)
+        self.issue_path="/issues/"+str(issue_number)
+        self.default_ref="/git/ref/heads/"+(profile.default_branch if profile else "main")
         self.opener=build_opener(NoRedirect())
     def exchange(self,path,method="GET",payload=None,want=200):
         # Only these exact repository-local native routes exist.
-        require((method=="GET" and (path in ("/issues/48","/git/ref/heads/main")
+        require((method=="GET" and (path in (self.issue_path,self.default_ref)
                     or re.fullmatch(r"/issues/comments/[1-9][0-9]*",path)
-                    or re.fullmatch(r"/issues/48/comments\?per_page=100&page=[1-9][0-9]*",path)))
-                or (method=="POST" and path=="/issues/48/comments")
+                    or re.fullmatch(re.escape(self.issue_path)+r"/comments\?per_page=100&page=[1-9][0-9]*",path)))
+                or (method=="POST" and path==self.issue_path+"/comments")
                 or (method=="DELETE" and re.fullmatch(r"/issues/comments/[1-9][0-9]*",path)),
                 "unapproved native route")
         data=None if payload is None else json.dumps(payload).encode("utf-8")
         headers=dict(self.headers,**{"Content-Type":"application/json"})
-        with self.opener.open(Request(ROOT+path,data=data,headers=headers,method=method),timeout=30) as resp:
+        with self.opener.open(Request(self.root+path,data=data,headers=headers,method=method),timeout=30) as resp:
             require(resp.status==want,"unexpected native status")
             raw=resp.read(4*1024*1024+1)
             require(len(raw)<=4*1024*1024,"native response exceeds bound")
@@ -393,7 +424,7 @@ class API(queue.API):
         return self.exchange(path)
     def checkpoint(self,a):
         require(set(a)==ATTEMPT_FIELDS,"invalid checkpoint")
-        return self.exchange("/issues/48/comments","POST",
+        return self.exchange(self.issue_path+"/comments","POST",
                              {"body":ATTEMPT+grants.canonical(a)},201)
     def delete_grant(self,cid):
         require(ident(cid),"invalid grant ID")

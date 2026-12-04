@@ -55,16 +55,19 @@ def normalized_rules(rules):
     require({x["type"] for x in result} == TYPES, "incomplete native rules")
     return sorted(result, key=lambda x:x["type"])
 
-def verify_baseline_shape(b):
+def verify_baseline_shape(b,*,profile=None):
+    repo=profile.repository if profile else REPO
+    context=profile.context if profile else ordinary.CONTEXT
+    app=profile.app_id if profile else ordinary.APP_ID
     fields = {"ruleset_id","verified_at","evidence","no_bypass","rules"}
     require(isinstance(b, dict) and fields <= set(b) <= fields | {"merge_setting_receipt"}
             and ident(b["ruleset_id"]) and b["no_bypass"] is True
              and isinstance(b["evidence"],str) and b["evidence"].startswith(
-                "https://github.com/"+REPO+"/issues/") and len(b["evidence"])<=500,
+                "https://github.com/"+repo+"/issues/") and len(b["evidence"])<=500,
             "owner-verified settings baseline missing")
     if "merge_setting_receipt" in b:
         receipt=b["merge_setting_receipt"]
-        settings_mirror.validate_entry("repository.allow_merge_commit",receipt,REPO)
+        settings_mirror.validate_entry("repository.allow_merge_commit",receipt,repo)
         require(receipt["value"] is True,"verified merge setting is not affirmative")
     grants.stamp(b["verified_at"])
     rules = {r["type"]:r["parameters"] for r in normalized_rules(b["rules"])}
@@ -89,21 +92,27 @@ def verify_baseline_shape(b):
                     "required_status_checks"}
             and c["strict_required_status_checks_policy"] is True
             and c["do_not_enforce_on_create"] is False
-            and c["required_status_checks"]==[{"context":ordinary.CONTEXT,
-                                                "integration_id":ordinary.APP_ID}],
+            and (sorted(grants.canonical(x) for x in c["required_status_checks"])==
+                 sorted(grants.canonical(x) for x in profile.required_checks)
+                 if profile and isinstance(c["required_status_checks"],list)
+                 else not profile and c["required_status_checks"]==[{"context":context,
+                                                                     "integration_id":app}]),
             "strict app-bound required context baseline mismatch")
     return normalized_rules(b["rules"])
 
-def validate_config(cfg, policy):
+def validate_config(cfg, policy,*,profile=None):
+    repo=profile.repository if profile else REPO
+    target=profile.target if profile else TARGET
+    default=profile.default_branch if profile else TARGET
     fields = {"schema","mode","repository","target","tooling_sha","caller",
               "candidate_workflow_blob","allowed_paths","integrator_ids","authorization",
               "baseline","ledger"}
-    require(isinstance(cfg,dict) and fields <= set(cfg) <= fields | {"allow_clean_advance"} and type(cfg.get("allow_clean_advance",False)) is bool
+    require(isinstance(cfg,dict) and fields <= set(cfg) <= fields | {"allow_clean_advance","native_profile"} and type(cfg.get("allow_clean_advance",False)) is bool
             and type(cfg["schema"]) is int
             and cfg["schema"]==1 and cfg["mode"] in ("shadow","native")
-            and cfg["repository"]==policy["repository"]==REPO
-            and cfg["target"]==policy["default_branch"]==TARGET
-            and TARGET in policy["targets"], "unsupported native singleton config")
+            and cfg["repository"]==policy["repository"]==repo
+            and cfg["target"]==target and policy["default_branch"]==default
+            and target in policy["targets"] and ("native_profile" in cfg)==(profile is not None), "unsupported native singleton config")
     for k in ("tooling_sha","candidate_workflow_blob"):
         ordinary.sha(cfg[k])
     require(isinstance(cfg["caller"],str) and re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml",cfg["caller"]),
@@ -117,7 +126,7 @@ def validate_config(cfg, policy):
                     and all(x not in ("",".","..") for x in p.split("/"))
                     for p in cfg["allowed_paths"])
             and len(set(cfg["allowed_paths"]))==len(cfg["allowed_paths"]), "invalid path scope")
-    verify_baseline_shape(cfg["baseline"])
+    verify_baseline_shape(cfg["baseline"],profile=profile)
     l=cfg["ledger"]
     require(isinstance(l,dict) and set(l)=={"issue_number","issue_id","writer_id","app_ids"}
             and all(ident(l[k]) for k in ("issue_number","issue_id","writer_id"))
@@ -125,9 +134,21 @@ def validate_config(cfg, policy):
             and isinstance(l["app_ids"],list) and bool(l["app_ids"])
             and all(x is None or ident(x) for x in l["app_ids"])
             and len(set(l["app_ids"]))==len(l["app_ids"]), "invalid existing ledger config")
+    if profile:
+        require(cfg.get("allow_clean_advance") is False
+                and cfg["candidate_workflow_blob"]==profile.workflow_blob
+                and l["writer_id"]==PILOT_LEDGER_WRITER and l["app_ids"]==[PILOT_LEDGER_APP]
+                and l["issue_number"]==cfg["authorization"]["issue_number"]
+                and l["issue_id"]==cfg["authorization"]["issue_id"]!=6771650296
+                and PILOT_LEDGER_WRITER not in cfg["integrator_ids"],
+                "consumer native authority mismatch")
+        require(all(p!="docs/repository-settings.md" and
+                    not any(p==prefix or p.startswith(prefix) for prefix in existing.RESTRICTED)
+                    for p in cfg["allowed_paths"]),
+                "consumer control/infrastructure paths excluded")
     return cfg
 
-def config_from_mirror(cfg,policy,markdown=None):
+def config_from_mirror(cfg,policy,markdown=None,*,profile=None):
     """Load canonical reviewed receipt into ephemeral config, not a second setting.
 
     Caller must verify Markdown is committed in trusted default-branch checkout.
@@ -140,34 +161,39 @@ def config_from_mirror(cfg,policy,markdown=None):
             "merge setting must come from canonical Markdown")
     effective=dict(cfg,baseline=dict(cfg["baseline"]))
     if markdown is not None:
-        receipt=settings_mirror.lookup(markdown,REPO,"repository.allow_merge_commit")
+        receipt=settings_mirror.lookup(markdown,profile.repository if profile else REPO,"repository.allow_merge_commit")
         receipt.pop("source")
         effective["baseline"]["merge_setting_receipt"]=receipt
-    return validate_config(effective,policy)
+    return validate_config(effective,policy,profile=profile)
 
-def baseline(api,cfg):
+def baseline(api,cfg,*,profile=None):
     """Check ordinary visible enforcement against owner-reviewed baseline.
 
     Missing administrative bypass fields are not assumed empty. Native
     enforcement is trusted under the explicit reviewed local baseline.
     """
+    repo_name=profile.repository if profile else REPO
+    target=profile.target if profile else TARGET
+    default=profile.default_branch if profile else TARGET
+    if profile:
+        profile.verify_api(api)
     b=cfg["baseline"]
-    expected=verify_baseline_shape(b)
+    expected=verify_baseline_shape(b,profile=profile)
     repo=api.get("")
-    branch=api.get("/branches/"+TARGET)
-    require(repo.get("full_name")==REPO and repo.get("default_branch")==TARGET
+    branch=api.get("/branches/"+quote(target,safe=""))
+    require(repo.get("full_name")==repo_name and repo.get("default_branch")==default
             # Get a repository may omit merge settings for a read-only
             # token. Only an explicit reviewed affirmative baseline covers
             # omission. A present false/null/non-bool always contradicts it.
             and (repo.get("allow_merge_commit") is True or
                  ("allow_merge_commit" not in repo and b.get("merge_setting_receipt",{}).get("value") is True))
-            and branch.get("name")==TARGET
+            and branch.get("name")==target
             and branch.get("protected") is True
             and branch.get("protection",{}).get("enabled") is False,
             "known repository/protection drift")
-    rules=list(api.pages("/rules/branches/"+TARGET))
+    rules=list(api.pages("/rules/branches/"+quote(target,safe="")))
     require(all(x.get("ruleset_id")==b["ruleset_id"] and
-                x.get("ruleset_source_type")=="Repository" and x.get("ruleset_source")==REPO
+                x.get("ruleset_source_type")=="Repository" and x.get("ruleset_source")==repo_name
                 for x in rules) and normalized_rules(rules)==expected,
             "effective native rules differ from reviewed baseline")
     # Ordinary access may redact bypass_actors. Observe contradictions if
@@ -180,7 +206,7 @@ def baseline(api,cfg):
         detail=None
     if detail is not None:
         require(detail.get("id")==b["ruleset_id"] and detail.get("enforcement")=="active"
-                and detail.get("conditions")=={"ref_name":{"include":["refs/heads/main"],"exclude":[]}}
+                and detail.get("conditions")=={"ref_name":{"include":["refs/heads/"+target],"exclude":[]}}
                 and normalized_rules(detail["rules"])==expected
                 and ("bypass_actors" not in detail or detail["bypass_actors"]==[])
                 and ("current_user_can_bypass" not in detail or detail["current_user_can_bypass"]=="never"),
@@ -242,7 +268,8 @@ def baseline_changes(api,head,base):
         result.update(paths(detail["files"]))
     return sorted(result),ancestor
 
-def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False,observe_only=False):
+def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False,observe_only=False,profile=None):
+    target=profile.target if profile else TARGET
     existing.validate_paths(row,cfg["allowed_paths"])
     pr=(existing.live_candidate(api,row,policy,handoff_check) if handoff_check is not None
         else existing.live_candidate(api,row,policy))
@@ -253,7 +280,7 @@ def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False,
             and len({p["number"] for p in pulls})==len(pulls),"ambiguous open PR inventory")
     found=False
     for p in pulls:
-        if p["base"]["ref"]!=TARGET:
+        if p["base"]["ref"]!=target:
             continue
         n=p["number"]
         if n==row["pr"]:
@@ -261,7 +288,7 @@ def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False,
             require(p["head"]["sha"]==row["head"], "selected PR changed")
             continue
         other=api.get("/pulls/"+str(n))
-        require(other["state"]=="open" and other["base"]["ref"]==TARGET
+        require(other["state"]=="open" and other["base"]["ref"]==target
                 and other["head"]["sha"]==p["head"]["sha"],"queued PR changed")
         require(not overlaps(own,pr_paths(api,other)), "overlapping queued paths")
     require(found,"selected PR absent from open inventory")
@@ -276,38 +303,47 @@ def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False,
             "native mergeability requires attention")
     return pr
 
-def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_check=None,allow_dispatch=False,observe_only=False):
+def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_check=None,allow_dispatch=False,observe_only=False,profile=None):
+    scope={"profile":profile} if profile else {}
+    repo=profile.repository if profile else REPO
     result={"pr":row["pr"],"state":"blocked"}
     try:
         require(row.get("candidate") and row.get("handoff"),"missing current candidate/handoff")
         if cfg["mode"]=="shadow" or observe_only:
             pr=eligible(api,row,policy,cfg,handoff_check,negative_observation=True,
-                        **({"observe_only":True} if observe_only else {}))
+                        **({"observe_only":True} if observe_only else {}),**scope)
         else:
-            pr=eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg)
-        snapshot=existing.binding(REPO,row,existing.digest({"integration":policy,"executor":cfg}))
+            pr=eligible(api,row,policy,cfg,handoff_check,**scope) if handoff_check else eligible(api,row,policy,cfg,**scope)
+        snapshot=existing.binding(repo,row,existing.digest({"integration":policy,"executor":cfg}))
         result["snapshot"]=snapshot
         if (cfg["mode"]=="shadow" or observe_only) and pr.get("mergeable_state") in ("blocked","unstable"):
             # Read-only diagnostic, never a merge candidate. Do not require a
             # merge grant merely to explain a verified negative check.
-            baseline(api,cfg)
-            ordinary.observe_failure(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log)
+            baseline(api,cfg,**scope)
+            if profile:
+                ordinary.observe_bundle_failure(api,row,profile=profile,read_log=read_log)
+            else:
+                ordinary.observe_failure(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log)
             result["reason"]="required CI failed (verified exact candidate)"
             return result
         require(pr.get("mergeable_state")=="clean","native mergeability requires attention")
         expected=grant_binding if grant_binding is not None else snapshot
         auth=existing.authorization(api,pr,expected,cfg,clock())
-        protection=baseline(api,cfg)
-        receipt=ordinary.observe(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log,
-                                 **({"allow_dispatch":True} if allow_dispatch else {}))
+        protection=baseline(api,cfg,**scope)
+        if profile:
+            require(not allow_dispatch and grant_binding is None,"consumer advancement disabled")
+            receipt=ordinary.observe_bundle(api,row,profile=profile,read_log=read_log)
+        else:
+            receipt=ordinary.observe(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log,
+                                     **({"allow_dispatch":True} if allow_dispatch else {}))
         # Required native head check is bound by the ordinary receipt. Failed
         # or pending extra head checks are exceptions, not auto-repair tasks.
         checks=queue.latest_checks(list(api.pages("/commits/"+row["head"]+"/check-runs?filter=all","check_runs")))
         require(bool(checks) and all(c["status"]=="completed" and c["conclusion"] in
                                     ("success","neutral","skipped") for c in checks),
                 "other head CI pending or failed")
-        require((eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg))
-                and baseline(api,cfg)==protection
+        require((eligible(api,row,policy,cfg,handoff_check,**scope) if handoff_check else eligible(api,row,policy,cfg,**scope))
+                and baseline(api,cfg,**scope)==protection
                 and existing.authorization(api,pr,expected,cfg,clock())==auth,
                 "candidate, baseline or authorization changed")
         result.update(state="shadow-pass",authorization=auth,receipt=receipt,baseline=protection)
@@ -316,7 +352,43 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
         # Only locally generated diagnostic strings; never output arbitrary API prose.
         if type(exc) is ValueError:
             result["reason"]=str(exc)[:200] if str(exc) in SAFE_REASONS else "eligibility/evidence hold: ValueError"
+        if profile and isinstance(exc,ordinary.ReceiptStop):
+            result["reason_code"]="ci"
+    if profile and result["state"]!="shadow-pass":
+        result.setdefault("reason_code",consumer_reason(result.get("reason")))
     return result
+
+def consumer_reason(reason):
+    # Fixed classifications only; never expose raw errors or API prose.
+    if reason=="missing or invalid authenticated control authorization":
+        return "authorization"
+    if reason in ("overlapping queued paths","overlapping intervening target changes",
+                  "overlapping open PR paths"):
+        return "file-overlap"
+    if reason in ("clean baseline advance requires refresh/review","base or prospective commit moved",
+                  "target moved during inventory; no exact candidate",
+                  "base snapshot stale; no verified current prospective merge"):
+        return "stale"
+    if reason in ("unapproved or incomplete changed paths","infrastructure paths excluded from pilot"):
+        return "path-scope"
+    if reason in ("effective native rules differ from reviewed baseline","known repository/protection drift",
+                  "visible native settings contradict verified baseline"):
+        return "protection"
+    if reason=="dependency not merged into target":
+        return "dependency"
+    if reason in ("native mergeability requires attention","mergeability false or pending; no exact candidate"):
+        return "native-mergeability"
+    if reason=="explicit QA obligations missing":
+        return "qa"
+    if reason=="grant already attempted":
+        return "consumed"
+    if reason in ("other head CI pending or failed","required CI failed (verified exact candidate)"):
+        return "ci"
+    return "evidence-hold"
+
+CONSUMER_REASON_CODES=frozenset({"authorization","file-overlap","stale","path-scope",
+                                "protection","dependency","native-mergeability","qa","consumed",
+                                "ci","evidence-hold"})
 
 SAFE_REASONS={"overlapping queued paths","overlapping intervening target changes",
               "clean baseline advance requires refresh/review","native mergeability requires attention",
@@ -351,14 +423,15 @@ def ledger_stage(stage,call):
     except (ValueError,KeyError,TypeError,AttributeError,RuntimeError,OSError,subprocess.SubprocessError):
         raise NativeLedgerStop(stage) from None
 
-def parse_event(comment,cfg,api):
-    return ledger_stage("ledger-parse",lambda:_parse_event(comment,cfg,api))
+def parse_event(comment,cfg,api,*,profile=None):
+    return ledger_stage("ledger-parse",lambda:_parse_event(comment,cfg,api,profile=profile))
 
-def _parse_event(comment,cfg,api):
+def _parse_event(comment,cfg,api,*,profile=None):
     l=cfg["ledger"]
+    scope={"root":profile.root,"issue_number":l["issue_number"]} if profile else {}
     require(ident(comment.get("id")) and (comment.get("user") or {}).get("id")==l["writer_id"]
             and (comment.get("author_association") in ("OWNER","MEMBER","COLLABORATOR","NONE")
-                 or (l["writer_id"]==PILOT_LEDGER_WRITER and native_bot_record(comment)))
+                 or (l["writer_id"]==PILOT_LEDGER_WRITER and native_bot_record(comment,**scope)))
             and comment.get("issue_url")==api.root+"/issues/"+str(l["issue_number"])
             and comment.get("url")==api.root+"/issues/comments/"+str(comment["id"])
             and comment.get("created_at")==comment.get("updated_at")
@@ -368,7 +441,7 @@ def _parse_event(comment,cfg,api):
             "untrusted attempt writer transport")
     require((None if app is None else app["id"]) in l["app_ids"],"untrusted attempt writer transport")
     if l["writer_id"]==PILOT_LEDGER_WRITER:
-        require(native_bot_record(comment) and isinstance(app,dict)
+        require(native_bot_record(comment,**scope) and isinstance(app,dict)
                 and app["id"]==PILOT_LEDGER_APP,"untrusted native pilot ledger identity")
     grants.stamp(comment["created_at"])
     body=comment["body"]
@@ -377,10 +450,12 @@ def _parse_event(comment,cfg,api):
     require(event_body(event)==body,"noncanonical attempt record")
     return event
 
-def records(api,cfg):
-    return ledger_stage("ledger-inventory",lambda:_records(api,cfg))
+def records(api,cfg,*,profile=None):
+    return ledger_stage("ledger-inventory",lambda:_records(api,cfg,profile=profile))
 
-def _records(api,cfg):
+def _records(api,cfg,*,profile=None):
+    repo=profile.repository if profile else REPO
+    target=profile.target if profile else TARGET
     count=ledger_identity(api,cfg)
     comments=list(api.pages("/issues/"+str(cfg["ledger"]["issue_number"])+"/comments"))
     require(count==len(comments)<=MAX_RECORDS and len({c["id"] for c in comments})==len(comments)
@@ -394,8 +469,9 @@ def _records(api,cfg):
         # malformed record by the configured writer must hold execution.
         if (comment.get("user") or {}).get("id")!=cfg["ledger"]["writer_id"]:
             continue
-        e=parse_event(comment,cfg,api)
+        e=parse_event(comment,cfg,api,profile=profile)
         if e.get("kind") in advancement.KINDS:
+            require(not profile,"consumer advancement record not authorized")
             continue
         k=e["key"]
         require(isinstance(k,str) and re.fullmatch(r"[0-9a-f]{64}",k),"invalid attempt key")
@@ -407,13 +483,17 @@ def _records(api,cfg):
                     and isinstance(e["qa"],list) and len(e["qa"])<=50
                     and all(isinstance(x,str) and 0<len(x)<=500 for x in e["qa"]),
                     "ambiguous or repeated attempt record")
-            native.check_snapshot(e["snapshot"],REPO,TARGET)
-            ordinary.validate_receipt(e["receipt"],e["snapshot"])
+            native.check_snapshot(e["snapshot"],repo,target)
+            if profile:
+                ordinary.validate_bundle(e["receipt"],e["snapshot"],profile=profile,historical=True)
+            else:
+                ordinary.validate_receipt(e["receipt"],e["snapshot"])
             require(e["authorization"]["review_id"]==e["grant_id"]
                     and isinstance(e["acceptance"],str) and re.fullmatch(r"#[1-9]\d*",e["acceptance"]),
                     "attempt grant or acceptance mismatch")
             grants.validate_record(e["authorization"])
             if "advance_key" in e:
+                require(not profile,"consumer advancement record not authorized")
                 ar=advancement.records(api,cfg,sys.modules[__name__])[0]
                 advancement.verify_merge_link(ar[e["advance_key"]],e["snapshot"],e["authorization"])
             else:
@@ -428,18 +508,21 @@ def _records(api,cfg):
             attempts[k]["after"]=e
     return attempts,consumed
 
-def append(writer,api,cfg,event):
+def append(writer,api,cfg,event,*,profile=None):
+    scope={"root":profile.root,"issue_number":cfg["ledger"]["issue_number"]} if profile else {}
     # One POST only. Never repeat a write to resolve uncertain evidence.
     comment=ledger_stage("ledger-post",lambda:writer.record(cfg["ledger"]["issue_number"],event_body(event)))
-    ledger_stage("ledger-post-validation",lambda:require(_parse_event(comment,cfg,api)==event,
+    ledger_stage("ledger-post-validation",lambda:require(_parse_event(comment,cfg,api,profile=profile)==event,
                                                          "attempt write readback mismatch"))
     live=ledger_stage("ledger-direct-readback",lambda:api.get("/issues/comments/"+str(comment["id"])))
-    ledger_stage("ledger-readback-validation",lambda:require(_parse_event(live,cfg,api)==event
-                 and same_comment(live,comment),"attempt record not durably observed"))
+    ledger_stage("ledger-readback-validation",lambda:require(_parse_event(live,cfg,api,profile=profile)==event
+                 and same_comment(live,comment,**scope),"attempt record not durably observed"))
 
-def missing_candidate_decision(api,row):
+def missing_candidate_decision(api,row,*,profile=None):
     """Advisory only: no exact candidate means no grant, receipt or merge."""
-    if (row.get("target")!=TARGET or row.get("draft") is not False
+    target=profile.target if profile else TARGET
+    repo=profile.repository if profile else REPO
+    if (row.get("target")!=target or row.get("draft") is not False
             or queue.READY not in row.get("labels",[]) or not row.get("handoff")
             or row.get("candidate")):
         return None
@@ -447,9 +530,9 @@ def missing_candidate_decision(api,row):
     if not ident(n):
         return None
     pr=api.get("/pulls/"+str(n))
-    if ((pr.get("head",{}).get("repo") or {}).get("full_name")!=REPO
-            or (pr.get("base",{}).get("repo") or {}).get("full_name")!=REPO
-            or pr.get("base",{}).get("ref")!=TARGET):
+    if ((pr.get("head",{}).get("repo") or {}).get("full_name")!=repo
+            or (pr.get("base",{}).get("repo") or {}).get("full_name")!=repo
+            or pr.get("base",{}).get("ref")!=target):
         return None
     result={"pr":n,"state":"blocked","reason":"no verified current prospective merge"}
     if (pr.get("number")!=n or pr.get("state")!="open" or pr.get("draft") is not False
@@ -458,7 +541,7 @@ def missing_candidate_decision(api,row):
             or not queue.handoff_matches(pr,row["handoff"])):
         result["reason"]="PR changed during inventory; no exact candidate"
         return result
-    current=api.get("/git/ref/heads/main")["object"]["sha"]
+    current=api.get("/git/ref/heads/"+quote(target,safe="/"))["object"]["sha"]
     base=pr["base"].get("sha")
     if not all(isinstance(x,str) and re.fullmatch(r"[0-9a-f]{40}",x)
                for x in (current,base,row.get("base_sha"))):
@@ -471,33 +554,38 @@ def missing_candidate_decision(api,row):
         result["reason"]="mergeability false or pending; no exact candidate"
     return result
 
-def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=None,clock=utc,observe_only=False):
+def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=None,clock=utc,observe_only=False,profile=None):
     """One transaction per invocation. Native caller must serialize target.
 
     An interrupted before-record holds the target until reconciled; it never
     permits another submission. No Git journal, force push, or admin token.
     """
-    validate_config(cfg,policy)
-    require(api.root=="https://api.github.com/repos/"+REPO,"repository mismatch")
+    scope={"profile":profile} if profile else {}
+    repo=profile.repository if profile else REPO
+    target=profile.target if profile else TARGET
+    validate_config(cfg,policy,**scope)
+    require(api.root=="https://api.github.com/repos/"+repo,"repository mismatch")
+    if profile:
+        profile.verify_api(api)
     require(not observe_only or writer is None,"read-only observation cannot have a writer")
     enabled=cfg["mode"]=="native" and not observe_only
     require(not enabled or (writer is not None and callable(trust) and ident(run_id)
                             and ident(run_attempt)), "native caller not locally opted in")
-    attempts,consumed=records(api,cfg)
+    attempts,consumed=records(api,cfg,**scope)
     pending=[a["before"] for a in attempts.values() if a["after"] is None]
     if pending:
         if len(pending)!=1:
             return {"state":"hold","reason":"multiple unresolved attempts"}
         before=pending[0]
-        result=native.acquire(api,before["snapshot"],repository=REPO,target=TARGET)
+        result=native.acquire(api,before["snapshot"],repository=repo,target=target)
         if result["state"]=="integrated" and enabled:
             trust()
-            append(writer,api,cfg,{"kind":"after","key":before["key"],"state":"integrated","result":result})
+            append(writer,api,cfg,{"kind":"after","key":before["key"],"state":"integrated","result":result},**scope)
         return {"state":"reconciled" if result["state"]=="integrated" else "hold",
                 "result":result,"retry_allowed":False,"snapshot":before["snapshot"],
                 "receipt":before["receipt"]}
     # Disabling advancement does not erase an unresolved existing attempt.
-    ar,_=advancement.records(api,cfg,sys.modules[__name__])
+    ar={} if profile else advancement.records(api,cfg,sys.modules[__name__])[0]
     active_advance=any(v["stop"] is None and v["before"]["authorization"]["review_id"] not in consumed
                        for v in ar.values())
     if active_advance and not cfg.get("allow_clean_advance",False):
@@ -509,65 +597,77 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
                                    **({"observe_only":True} if observe_only else {}))
         if advanced is not None:
             return advanced
-    inventory=queue.inventory(api,[TARGET])
+    inventory=queue.inventory(api,[target])
     outcomes=[]
     for row in inventory["rows"]:
-        if row["target"]!=TARGET:
+        if row["target"]!=target:
             continue
         if not row.get("candidate"):
-            if not enabled:
-                diagnostic=missing_candidate_decision(api,row)
+            if not enabled or profile:
+                diagnostic=missing_candidate_decision(api,row,**scope)
                 if diagnostic is not None:
+                    if profile:
+                        diagnostic["reason_code"]=consumer_reason(diagnostic.get("reason"))
                     outcomes.append(diagnostic)
             continue
         result=evaluate(api,row,policy,cfg,read_log,clock,
-                        **({"observe_only":True} if observe_only else {}))
+                        **({"observe_only":True} if observe_only else {}),**scope)
         outcomes.append(result)
         if result["state"]!="shadow-pass":
             continue
         auth=result["authorization"]
         if auth["review_id"] in consumed:
             result.update(state="blocked",reason="grant already attempted")
+            if profile:
+                result["reason_code"]="consumed"
             continue
         issue=row["handoff"]["acceptance"]
         obligations=qa.get(issue)
         if not isinstance(obligations,list) or len(obligations)>50 or not all(
                 isinstance(x,str) and 0<len(x)<=500 for x in obligations):
             result.update(state="blocked",reason="explicit QA obligations missing")
+            if profile:
+                result["reason_code"]="qa"
             continue
         if not enabled:
             continue
         def recheck():
-            return evaluate(api,row,policy,cfg,read_log,clock)
+            return evaluate(api,row,policy,cfg,read_log,clock,**scope)
         def last():
             pr=existing.live_candidate(api,row,policy)
             require(existing.authorization(api,pr,result["snapshot"],cfg,clock())==auth,"grant revoked")
         return submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
-                      writer,trust,attempts,consumed,recheck,last)
+                      writer,trust,attempts,consumed,recheck,last,**scope)
     return {"state":"shadow" if not enabled else "idle","results":outcomes}
 
 def submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
-           writer,trust,attempts,consumed,recheck,last,*,advance_key=None):
+           writer,trust,attempts,consumed,recheck,last,*,advance_key=None,profile=None):
     """Shared exact-current/derived native merge submission and readback."""
+    scope={"profile":profile} if profile else {}
+    repo=profile.repository if profile else REPO
+    target=profile.target if profile else TARGET
+    require(not profile or advance_key is None,"consumer advancement disabled")
     trust()
     # Re-read all evidence and the existing attempt inventory before
     # recording intent. No subsequent run blindly replays this record.
     auth=result["authorization"]
     issue=row["handoff"]["acceptance"]
-    if recheck()!=result or records(api,cfg)!=(attempts,consumed):
+    if recheck()!=result or records(api,cfg,**scope)!=(attempts,consumed):
         return {"state":"hold","reason":"changed evidence before checkpoint"}
     snapshot=result["snapshot"]
+    if profile:
+        ordinary.validate_bundle(result["receipt"],snapshot,profile=profile)
     key=existing.digest({"grant_id":auth["review_id"],"snapshot":snapshot})
     before={"kind":"before","key":key,"grant_id":auth["review_id"],"snapshot":snapshot,
             "receipt":result["receipt"],"run_id":run_id,"run_attempt":run_attempt,"qa":obligations,
             "authorization":auth,"acceptance":issue}
     if advance_key is not None:
         before["advance_key"]=advance_key
-    append(writer,api,cfg,before)
+    append(writer,api,cfg,before,**scope)
     try:
         trust()
         require(recheck()==result,"evidence moved")
-        current,used=records(api,cfg)
+        current,used=records(api,cfg,**scope)
         require(current.get(key)=={"before":before,"after":None} and
                 len([x for x in current.values() if x["after"] is None])==1
                 and auth["review_id"] in used,"attempt checkpoint changed")
@@ -576,23 +676,23 @@ def submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
         last()
     except (ValueError,KeyError,TypeError,RuntimeError,OSError):
         append(writer,api,cfg,{"kind":"after","key":key,"state":"not-submitted",
-                               "result":{"reason":"last evidence recheck failed"}})
+                               "result":{"reason":"last evidence recheck failed"}},**scope)
         return {"state":"hold","reason":"last evidence recheck failed"}
     try:
         response=writer.merge(row["pr"],row["head"])
     except HTTPError as exc:
         if exc.code in (405,409,422):
-            result=native.acquire(api,snapshot,repository=REPO,target=TARGET)
+            result=native.acquire(api,snapshot,repository=repo,target=target)
             if result["state"]=="open-unresolved":
-                append(writer,api,cfg,{"kind":"after","key":key,"state":"rejected","result":result})
+                append(writer,api,cfg,{"kind":"after","key":key,"state":"rejected","result":result},**scope)
                 return {"state":"rejected","result":result,"retry_allowed":False}
         return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
     except (ValueError,RuntimeError,OSError):
         return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
-    result=native.acquire(api,snapshot,repository=REPO,target=TARGET)
+    result=native.acquire(api,snapshot,repository=repo,target=target)
     if (response.get("merged") is True and result["state"]=="integrated"
             and response.get("sha")==result["merge_commit"]):
-        append(writer,api,cfg,{"kind":"after","key":key,"state":"integrated","result":result})
+        append(writer,api,cfg,{"kind":"after","key":key,"state":"integrated","result":result},**scope)
         return {"state":"integrated","result":result,"retry_allowed":False,
                 "snapshot":snapshot,"receipt":before["receipt"]}
     return {"state":"hold","result":result,"retry_allowed":False}
@@ -603,8 +703,13 @@ class NoRedirect(HTTPRedirectHandler):
 
 class NativeWriter:
     """Bounded repository-local native PR/CI/ledger operations, no ref API."""
-    def __init__(self,api):
-        require(api.root=="https://api.github.com/repos/"+REPO,"writer repository mismatch")
+    def __init__(self,api,*,profile=None,issue_number=None):
+        require(api.root==(profile.root if profile else "https://api.github.com/repos/"+REPO),"writer repository mismatch")
+        if profile:
+            require(ident(issue_number),"local writer issue required")
+            profile.verify_api(api)
+        self.profile=profile
+        self.issue_number=issue_number
         self.api=api
         self.opener=build_opener(NoRedirect())
     def request(self,path,method,payload):
@@ -615,13 +720,16 @@ class NativeWriter:
             data=response.read()
             return json.loads(data) if data else {}
     def record(self,issue,body):
-        require(ident(issue) and body.startswith(MARKER),"invalid record request")
+        require(ident(issue) and body.startswith(MARKER) and
+                (not self.profile or issue==self.issue_number),"invalid record request")
         return self.request("/issues/"+str(issue)+"/comments","POST",{"body":body})
     def update_feature(self,pr,head):
+        require(not self.profile,"consumer advancement disabled")
         require(ident(pr),"invalid feature PR")
         return self.request("/pulls/"+str(pr)+"/update-branch","PUT",
                             {"expected_head_sha":ordinary.sha(head)})
     def dispatch_ci(self,branch,snapshot):
+        require(not self.profile,"consumer advancement disabled")
         native.check_snapshot(snapshot,REPO,TARGET)
         require(re.fullmatch(r"(?:feature|fix)/[A-Za-z0-9][A-Za-z0-9._/-]{0,149}",branch),
                 "invalid isolated feature ref")
@@ -662,7 +770,9 @@ def context_id(env,key):
                   "trust-schedule-context")
     return int(raw)
 
-def scheduled_trust(api,cfg,env,event):
+def scheduled_trust(api,cfg,env,event,*,profile=None,schedule=SCHEDULE):
+    repo_name=profile.repository if profile else REPO
+    default=profile.default_branch if profile else TARGET
     rid=context_id(env,"GITHUB_RUN_ID")
     attempt=context_id(env,"GITHUB_RUN_ATTEMPT")
     repo_id=context_id(env,"GITHUB_REPOSITORY_ID")
@@ -679,16 +789,16 @@ def scheduled_trust(api,cfg,env,event):
     except (OSError,ValueError,KeyError,TypeError,RuntimeError):
         raise TrustStop("trust-schedule-readback") from None
     def same_repo(value):
-        return (isinstance(value,dict) and value.get("full_name")==REPO
+        return (isinstance(value,dict) and value.get("full_name")==repo_name
                 and ident(value.get("id")) and value["id"]==repo_id)
-    trust_require(same_repo(repo) and repo.get("default_branch")==TARGET,
+    trust_require(same_repo(repo) and repo.get("default_branch")==default,
                   "trust-schedule-repository")
     trust_require(isinstance(workflow,dict) and ident(workflow.get("id"))
                   and workflow.get("path")==path and workflow.get("state")=="active",
                   "trust-schedule-workflow")
     trust_require(isinstance(run,dict) and ident(run.get("id")) and run["id"]==rid
                   and ident(run.get("run_attempt")) and run["run_attempt"]==attempt
-                  and run.get("event")=="schedule" and run.get("head_branch")==TARGET
+                  and run.get("event")=="schedule" and run.get("head_branch")==default
                   and run.get("head_sha")==env.get("GITHUB_SHA")
                   and run.get("path")==path and run.get("workflow_id")==workflow["id"]
                   and run.get("status")=="in_progress"
@@ -705,20 +815,20 @@ def scheduled_trust(api,cfg,env,event):
     # GitHub lists schedule webhook payload as N/A. Absence is allowed;
     # if fields are actually present, they must not contradict native data.
     if "schedule" in event:
-        trust_require(event["schedule"]==SCHEDULE,"trust-schedule-payload")
+        trust_require(event["schedule"]==schedule,"trust-schedule-payload")
     if "repository" in event:
         payload=event["repository"]
         trust_require(isinstance(payload,dict)
-                      and payload.get("full_name")==REPO
+                      and payload.get("full_name")==repo_name
                       and ("id" not in payload or (ident(payload["id"]) and payload["id"]==repo_id))
-                      and ("default_branch" not in payload or payload["default_branch"]==TARGET),
+                      and ("default_branch" not in payload or payload["default_branch"]==default),
                       "trust-schedule-payload")
     if "sender" in event:
         sender=event["sender"]
         trust_require(isinstance(sender,dict) and ident(sender.get("id"))
                       and sender["id"]==actor_id and sender.get("login")==actor,
                       "trust-schedule-payload")
-    for key,want in (("ref","refs/heads/main"),("sha",env.get("GITHUB_SHA")),
+    for key,want in (("ref","refs/heads/"+default),("sha",env.get("GITHUB_SHA")),
                      ("after",env.get("GITHUB_SHA")),("event","schedule")):
         trust_require(key not in event or event[key]==want,"trust-schedule-payload")
     trust_require("workflow_run" not in event,"trust-schedule-payload")
@@ -727,11 +837,12 @@ REFRESH_MARKER = "tyr-integration-refresh:v1 "
 EXECUTE_MARKER = "tyr-integration-execute:v1 "
 REFRESH_LEASE = timedelta(hours=2)
 
-def refresh_comment(row,cfg,cid,now,*,execute=False):
+def refresh_comment(row,cfg,cid,now,*,execute=False,profile=None):
+    repo=profile.repository if profile else REPO
     marker=EXECUTE_MARKER if execute else REFRESH_MARKER
     intent="execute" if execute else "observe"
     control=cfg["authorization"]
-    root="https://api.github.com/repos/"+REPO
+    root="https://api.github.com/repos/"+repo
     trust_require(isinstance(row,dict) and ident(row.get("id")) and row["id"]==cid
                   and row.get("issue_url")==root+"/issues/"+str(control["issue_number"])
                   and row.get("url")==root+"/issues/comments/"+str(cid),
@@ -756,7 +867,7 @@ def refresh_comment(row,cfg,cid,now,*,execute=False):
     except (ValueError,TypeError):
         raise TrustStop("trust-refresh-command") from None
     trust_require(isinstance(cmd,dict) and set(cmd)=={"intent","repository","issue_id","expires"}
-                  and cmd["intent"]==intent and cmd["repository"]==REPO
+                  and cmd["intent"]==intent and cmd["repository"]==repo
                   and ident(cmd["issue_id"]) and cmd["issue_id"]==control["issue_id"],
                   "trust-refresh-command")
     try:
@@ -769,7 +880,9 @@ def refresh_comment(row,cfg,cid,now,*,execute=False):
     return (cid,row["issue_url"],row["url"],body,row["created_at"],row["updated_at"],
             user["id"],user["type"],user["login"],row["author_association"],app_id)
 
-def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
+def refresh_trust(api,cfg,env,event,clock,*,observe_only=False,profile=None):
+    repo=profile.repository if profile else REPO
+    default=profile.default_branch if profile else TARGET
     # Read-only wakeups never enter the native writer. Execute is a distinct
     # request for a cycle, not a grant, and still requires local opt-in.
     execute=cfg["mode"]=="native" and not observe_only
@@ -783,7 +896,7 @@ def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
         trust_require(env.get("TYR_NATIVE_INTEGRATION_ENABLED")!="true","trust-refresh-mode")
     trust_require(env.get("GITHUB_RUN_ATTEMPT")=="1","trust-refresh-replay")
     control=cfg["authorization"]
-    trust_require(control.get("mode")=="issue-comment" and api.root=="https://api.github.com/repos/"+REPO,
+    trust_require(control.get("mode")=="issue-comment" and api.root=="https://api.github.com/repos/"+repo,
                   "trust-refresh-issue")
     issue=event.get("issue")
     comment=event.get("comment")
@@ -797,7 +910,7 @@ def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
     try:
         grants.issue_identity(api,control,api.root)
         live=api.get("/issues/comments/"+str(cid))
-        evidence=refresh_comment(live,cfg,cid,clock(),execute=execute)
+        evidence=refresh_comment(live,cfg,cid,clock(),execute=execute,**({"profile":profile} if profile else {}))
         # The webhook selects the exact created command. Native fields, not
         # optional event decoration, determine actor/transport authorization.
         trust_require(comment.get("body")==evidence[3]
@@ -816,57 +929,70 @@ def refresh_trust(api,cfg,env,event,clock,*,observe_only=False):
             trust_require((app is None and evidence[10] is None)
                           or (isinstance(app,dict) and ident(app.get("id")) and app["id"]==evidence[10]),
                           "trust-refresh-transport")
-        again=refresh_comment(api.get("/issues/comments/"+str(cid)),cfg,cid,clock(),execute=execute)
+        again=refresh_comment(api.get("/issues/comments/"+str(cid)),cfg,cid,clock(),execute=execute,**({"profile":profile} if profile else {}))
         trust_require(again==evidence,"trust-refresh-comment")
         grants.issue_identity(api,control,api.root)
     except TrustStop:
         raise
     except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError):
         raise TrustStop("trust-refresh-readback") from None
-    trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+    trust_require(api.get("/git/ref/heads/"+quote(default,safe="/"))["object"]["sha"]==env["GITHUB_SHA"],
                   "trust-live-main")
     return cid
 
-def trusted(api,cfg,env,event,*,clock=utc,observe_only=False):
-    trust_require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
-                  and env.get("GITHUB_WORKFLOW_REF")==REPO+"/.github/workflows/"+cfg["caller"]+"@refs/heads/main"
+def trusted(api,cfg,env,event,*,clock=utc,observe_only=False,profile=None,schedule=SCHEDULE):
+    repo_name=profile.repository if profile else REPO
+    default=profile.default_branch if profile else TARGET
+    scope={"profile":profile} if profile else {}
+    trust_require(env.get("GITHUB_REPOSITORY")==repo_name and env.get("GITHUB_REF")=="refs/heads/"+default
+                  and env.get("GITHUB_WORKFLOW_REF")==repo_name+"/.github/workflows/"+cfg["caller"]+"@refs/heads/"+default
                   and isinstance(env.get("GITHUB_SHA"),str)
                   and re.fullmatch(r"[0-9a-f]{40}",env["GITHUB_SHA"]),
                   "trust-context")
-    trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+    trust_require(api.get("/git/ref/heads/"+quote(default,safe="/"))["object"]["sha"]==env["GITHUB_SHA"],
                   "trust-live-main")
     kind=env.get("GITHUB_EVENT_NAME")
     trust_require(kind in ("schedule","workflow_dispatch","workflow_run","issue_comment"),"trust-trigger")
     trust_require(isinstance(event,dict),"trust-payload")
     if kind=="schedule":
-        scheduled_trust(api,cfg,env,event)
+        scheduled_trust(api,cfg,env,event,**(dict(scope,schedule=schedule) if profile else {}))
         # Recheck main after the metadata reads.
-        trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+        trust_require(api.get("/git/ref/heads/"+quote(default,safe="/"))["object"]["sha"]==env["GITHUB_SHA"],
                       "trust-live-main")
         return
     repo=event.get("repository")
     sender=event.get("sender")
-    trust_require(isinstance(repo,dict) and repo.get("full_name")==REPO
-                  and repo.get("default_branch")==TARGET,"trust-webhook-repository")
+    trust_require(isinstance(repo,dict) and repo.get("full_name")==repo_name
+                  and repo.get("default_branch")==default,"trust-webhook-repository")
     trust_require(isinstance(sender,dict) and ident(sender.get("id"))
                   and sender.get("login")==env.get("GITHUB_ACTOR"),"trust-webhook-sender")
     if kind=="issue_comment":
-        return refresh_trust(api,cfg,env,event,clock,observe_only=observe_only)
+        return refresh_trust(api,cfg,env,event,clock,observe_only=observe_only,**scope)
+    if profile:
+        trust_require(profile.repository_matches(repo),"trust-webhook-repository")
     if kind=="workflow_run":
         run=event.get("workflow_run",{})
         trust_require(isinstance(run,dict) and event.get("action")=="completed"
                 and run.get("status")=="completed"
-                and run.get("event") in ("pull_request","workflow_dispatch")
-                and isinstance(run.get("path"),str) and run["path"].split("@")[0]==ordinary.PATH
+                and run.get("event") in (("pull_request",) if profile else ("pull_request","workflow_dispatch"))
+                and isinstance(run.get("path"),str) and run["path"].split("@")[0] in ({".github/workflows/"+g.workflow for g in profile.gates} if profile else {ordinary.PATH})
                 and isinstance(run.get("head_repository"),dict)
-                and run["head_repository"].get("full_name")==REPO,
+                and run["head_repository"].get("full_name")==repo_name,
                 "trust-ci-completion")
+        if profile:
+            trust_require(profile.repository_matches(run.get("head_repository"))
+                          and any(run.get("workflow_id")==g.workflow_id and run["path"].split("@")[0]==".github/workflows/"+g.workflow for g in profile.gates),
+                          "trust-ci-completion")
 
-def native_opt_in(cfg,env):
+def native_opt_in(cfg,env,*,profile=None):
     """The reviewed local pilot is exact-current only, with literal job opt-in."""
     enabled=env.get("TYR_NATIVE_INTEGRATION_ENABLED")=="true"
     require((cfg["mode"]=="native")==enabled,"native mode/opt-in mismatch")
-    if enabled:
+    if enabled and profile:
+        require(cfg["repository"]==profile.repository and cfg["target"]==profile.target
+                and cfg["allow_clean_advance"] is False and cfg["caller"]=="native-clean.yml",
+                "consumer native scope mismatch")
+    elif enabled:
         require(cfg["ledger"]=={"issue_number":48,"issue_id":6771650296,
                                 "writer_id":PILOT_LEDGER_WRITER,"app_ids":[PILOT_LEDGER_APP]}
                 and cfg["integrator_ids"]==[22598785]
@@ -884,7 +1010,7 @@ RESULT_STATES=frozenset({"integrated","divergent","closed-unmerged","moved",
                         "open-unresolved","unavailable","blocked","shadow-pass"})
 RECEIPT_IDS=("run_id","run_attempt","job_id","check_run_id","check_suite_id","workflow_id","app_id")
 
-def bounded_output(result,run_id,run_attempt):
+def bounded_output(result,run_id,run_attempt,*,profile=None):
     """Project only validated, bounded decision/evidence fields; no grant prose."""
     state=result.get("state") if isinstance(result,dict) else None
     out={"state":state if isinstance(state,str) and state in NATIVE_STATES else "hold",
@@ -913,16 +1039,27 @@ def bounded_output(result,run_id,run_attempt):
         snap=value.get("snapshot")
         if isinstance(snap,dict):
             try:
-                native.check_snapshot(snap,REPO,TARGET)
+                native.check_snapshot(snap,profile.repository if profile else REPO,profile.target if profile else TARGET)
                 projected["snapshot"]={k:snap[k] for k in
                     ("repository","target","pr","head","base","candidate","tree","scope","paths","policy")}
                 receipt=value.get("receipt")
                 if isinstance(receipt,dict):
-                    receipt=ordinary.validate_receipt(receipt,snap)
-                    projected["receipt"]={k:receipt[k] for k in RECEIPT_IDS if ident(receipt.get(k))}
-                    hashes(receipt,projected["receipt"],("workflow_blob","head","base","candidate","tree"))
+                    def project_receipt(item):
+                        evidence={k:item[k] for k in RECEIPT_IDS if ident(item.get(k))}
+                        hashes(item,evidence,("workflow_blob","head","base","candidate","tree"))
+                        return evidence
+                    if profile:
+                        historical=value is result and result.get("state") in ("hold","reconciled")
+                        ordinary.validate_bundle(receipt,snap,profile=profile,historical=historical)
+                        projected["receipt"]={"kind":"ordinary-pr-set",
+                                              "receipts":[project_receipt(item) for item in receipt["receipts"]]}
+                    else:
+                        receipt=ordinary.validate_receipt(receipt,snap)
+                        projected["receipt"]=project_receipt(receipt)
             except (ValueError,KeyError,TypeError,AttributeError):
                 projected["state"]="hold"
+        if profile and isinstance(value.get("reason_code"),str) and value["reason_code"] in CONSUMER_REASON_CODES:
+            projected["reason_code"]=value["reason_code"]
         reason=value.get("reason")
         if isinstance(reason,str) and reason in SAFE_REASONS | {"no current grant","grant already attempted",
                 "explicit QA obligations missing","required CI failed (verified exact candidate)"}:
@@ -941,6 +1078,10 @@ def bounded_output(result,run_id,run_attempt):
             out["result"]=row(result["result"])
         if isinstance(result.get("snapshot"),dict):
             evidence=row(result)
+            # Top-level transaction results have a different state enum; a
+            # missing or invalid required receipt must never project green.
+            if profile and ("snapshot" not in evidence or "receipt" not in evidence):
+                out["state"]="hold"
             for k in ("snapshot","receipt"):
                 if k in evidence:
                     out[k]=evidence[k]

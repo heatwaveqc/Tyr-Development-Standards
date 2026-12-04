@@ -1,0 +1,141 @@
+# Repository-local native integration (#103)
+
+Shared exact-current implementation for the 13 first-party Minecraft products
+listed in issue #103. The existing Standards #48 pilot is preserved at its
+accepted immutable pin. No new App, PAT, cross-repository write access or
+external service. Non-Minecraft repositories and the neutral template are
+not activation targets.
+
+## Installation inputs and owners
+
+Start from current local AGENTS and live Standards governance. The local
+integrator owns source adoption and exact review; Codex/authorized admin
+owns settings inventory, any authorized configuration changes and verified
+readback. Do not copy Standards #48 or any sibling issue ID. Verify the local
+native repository numeric ID, default branch, intended integration target,
+control issue number and numeric ID, actual workflow file/ID/blob, exact
+required contexts and app IDs, and ordered required steps from successful
+ordinary PR runs. Check reusable workflow visibility/Actions allowlist.
+Retain stricter local gates. Unsupported protection shapes remain manual.
+
+- Local `.github/native-clean.json`: schema 1; mode initially `shadow`;
+  repository/target, tooling_sha, caller `native-clean.yml`, candidate_workflow_blob
+  (first gate's blob), allowed_paths (explicit exact approved file paths,
+  not glob/prefix grants), integrator_ids, authorization, baseline, ledger
+  and literal `allow_clean_advance: false`. Use local issue-comment
+  authorization and the same local issue number/ID in ledger and policy.
+  Ledger writer is github-actions[bot] numeric ID 41898282 with app 15368.
+  Set approved human integrator IDs and permitted comment transport IDs
+  from live local authority, never from a guessed identity. Use actual
+  ruleset ID, verified UTC timestamp, local evidence link, no_bypass true
+  and exact four rule definitions (deletion/non-fast-forward/PR/required
+  status checks); native protections must match live readback. No automatic
+  merge of .github, AGENTS, infrastructure or settings mirror changes.
+- Additional `native_profile` object: `repository_id` and nonempty
+  `gates` array (maximum 16). Each gate has workflow filename, workflow_id,
+  workflow_blob, context, app_id (15368), required_steps (ordered real
+  hosted job names), identity_format. Use `module-commit-v1` for the
+  existing standalone module gate's exact commit/tree/parents log;
+  `checkout-v1` for reviewed auxiliary checkout/test jobs (first step
+  actual checkout, exact checkout commit log plus native parents/tree);
+  `candidate-v1` for existing gates emitting candidate/base/head/tree.
+  Unknown gate forms require reviewed support, never a guessed equivalent.
+  Multiple required jobs in one workflow share exact workflow/run/attempt/
+  suite; separate workflows each supply their own exact native receipt.
+  All must bind the same head/base/candidate/tree.
+- Local integration policy: preserve the existing schema; target must be
+  in targets and candidate_targets; ledger_issue is local, distinct from
+  dashboard_issue. ordinary_policy[target].paths must equal allowed_paths;
+  workflows maps each gate filename to reviewed blob, ordered jobs and
+  empty allowed_skipped. Other local policy fields remain required.
+- Local `.github/integration-qa.json` maps each acceptance issue key
+  (e.g. "#12") to a bounded explicit array of QA obligations (empty only
+  when reviewed not applicable). Missing obligations block automatic merge.
+- Local `docs/repository-settings.md`: canonical verified nonsecret
+  mirror; include `repository.allow_merge_commit` literal true with
+  administrator evidence. Repository Actions variable
+  `TYR_NATIVE_INTEGRATION_ENABLED`: unset or string "false" during Shadow;
+  string "true" only for reviewed native activation, and mirror exact live
+  readback under `actions.variable.TYR_NATIVE_INTEGRATION_ENABLED`.
+  No secrets or release settings are needed or modified. Native mode,
+  runtime variable and reviewed mirror must agree. Revocation remains
+  possible after merge opt-in is disabled.
+
+## Deterministic generation
+
+From the immutable reviewed Standards tooling checkout, supply local
+reviewed config, full policy, QA map, settings Markdown and workflow names
+JSON (filename -> actual Actions workflow display name). The generator
+validates and writes only a NEW output directory; no GitHub API calls,
+settings mutations, branch writes, builds or dispatches:
+
+```sh
+python3 scripts/provision_native_integration.py \
+  --config local-native.json --policy local-policy.json --qa local-qa.json \
+  --settings-mirror local-settings.md --workflow-names workflow-names.json \
+  --tooling-sha cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4 --output staged-native
+```
+
+Initial reviewed adoption source: cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4. Config tooling_sha must match this pin; re-review a later pin before upgrading. Compare
+generated .github files with the consumer's existing files; integrate
+through its normal protected review. Do not overwrite unrelated queue,
+release, build or publication workflows. The generated caller binds local
+repository/default branch/issue IDs and workflow names to the immutable
+shared workflow and tooling SHA. The reusable workflow verifies committed
+caller/config pins before checking out executable tooling. Its three
+jobs have distinct permissions: observe read-only; execute contents,
+pull-requests and issues write plus actions/checks read; revoke issues
+write plus contents/actions read. No actions write or branch advancement.
+Only repository-local token, no secrets: inherit. One shared job
+concurrency group per repository (one configured target), cancel false;
+schedules are best effort, not a FIFO guarantee.
+
+## Triggers and acceptance
+
+Daily fallback 07:17 UTC; ordinary same-repo PR CI completion, authenticated
+control issue refresh/execute comment and manual workflow_dispatch operation
+observe/execute/revoke. Revocation fallback at minutes 5 and 35 UTC.
+Mode and variable disabled route daily/CI observations to read-only.
+Wakeups are not grants. Use the existing exact grant, refresh/execute and
+revocation command schemas in integration-native-clean.md and substitute
+actual repository/target/issue IDs. Binding digest includes effective
+configuration and reviewed mirror receipt; obtain from observed exact
+snapshot and fresh independent review. No permission to reuse prior grant,
+retry an ambiguous write, or advance stale head. For changed gate/settings
+policy, revoke/resolve any prior attempt first. Exact file allowlist and
+collision checks still apply; new files outside the reviewed list are
+manual exceptions until explicit local scope review. No automatic scope
+expansion.
+
+Per-repository normal installation verification (not another extended pilot):
+1. Admin documents actual local settings and authority, checks reusable
+   workflow accessibility; local integrator installs shadow config/caller
+   with immutable pin and disabled variable, via protected review.
+2. Read-only startup/protection/ledger and actual ordinary candidate receipts
+   verified; missing-grant and stale/failure holds observed. No writer.
+3. Review harmless exact-current fixture; integrate reviewed native-mode
+   config and verified true variable/mirror in coordinated local adoption.
+   Fresh exact grant and ordinary PR CI for fixture; verify native protected
+   merge, exact tree/ordered parents, authenticated before/after, green
+   controller output. Record actual hosted run and artifact-independent
+   native result; no gameplay build or publication.
+4. Replay proves no duplicate write; revoke exact grant and independently
+   verify direct 404 and complete matching inventory. Preserve historical
+   records and remove no unrelated comments. If any step holds, record
+   exact cause and local owner/next action in existing standards-review issue.
+5. Record immutable pin, settings readback, runtime acceptance and measure
+   stale/path-scope/overlap/CI/authorization/QA interventions separately.
+   Do not claim the 80% target or successful rollout merely from unit tests.
+   Library is the priority early adopter; other eligible repositories can
+   install independently. Bootstrap/concept repos without reviewed gates
+   or local authority stay inactive. Template onboarding points to this
+   generator, not an activated or inherited consumer identity.
+
+No source-side tests can establish reusable-workflow visibility,
+hosted runner context, live effective rules or local grant authentication
+in an uninstalled repository. Those remain explicit downstream acceptance
+gates. Existing #48 cadence/closure belongs to Standards integrator.
+
+## Initial observed standalone gate inventory
+
+These are observed workflow blobs and job identities from successful hosted runs at the time of #103 coding, not substitutes for installation-time live readback. Library first: module-ci.yml workflow 437549996, blob fd36ed323e9c96966c667895b7948a31c64629aa, run 47025918101, context module / verify. Traders workflow 437550155/blob f95d93f159184c16839b8bdbe73bc2ecc797e337/run 47018505133 adds natural-spawn-static; Prefab workflow 437550894/blob 6763d78cf33d2bb713c76b0a91f14fc7c85e725c/run 46808120157 adds converter-fixtures; Utilities workflow 437551179/blob 3b425e92bf7fd09c4c7350b384f2e44cf77601f5/run 47013452489 adds tectonic-registry-check. Actual Traders PR #11 run 47016619614/job143947563461 corroborates auxiliary full candidate checkout logs. Use actual local workflow job step names and latest reviewed blob/ID. Do not assume current effective required checks from successful jobs alone.
