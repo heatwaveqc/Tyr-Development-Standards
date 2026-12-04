@@ -32,7 +32,8 @@
   "ordinary_policy": {
     "main": {
       "paths": [
-        "docs/integration-shadow-pilot.md"
+        "docs/integration-shadow-pilot.md",
+        "tests/test_shadow_failed_ci_fixture.py"
       ],
       "workflows": {
         "standards-gate.yml": {

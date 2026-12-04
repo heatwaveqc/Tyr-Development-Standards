@@ -238,7 +238,7 @@ def baseline_changes(api,head,base):
         result.update(paths(detail["files"]))
     return sorted(result),ancestor
 
-def eligible(api,row,policy,cfg,handoff_check=None):
+def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False):
     existing.validate_paths(row,cfg["allowed_paths"])
     pr=(existing.live_candidate(api,row,policy,handoff_check) if handoff_check is not None
         else existing.live_candidate(api,row,policy))
@@ -266,7 +266,9 @@ def eligible(api,row,policy,cfg,handoff_check=None):
     # Initial pilot does not rewrite/advance the reviewed head. An explicit
     # mechanical refresh grant and native reconciliation are a later slice.
     require(ancestor==row["candidate"]["base"],"clean baseline advance requires refresh/review")
-    require(pr.get("mergeable_state") == "clean",
+    require(pr.get("mergeable_state") == "clean" or
+            (negative_observation and cfg["mode"]=="shadow" and
+             pr.get("mergeable_state") in ("blocked","unstable")),
             "native mergeability requires attention")
     return pr
 
@@ -274,9 +276,20 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
     result={"pr":row["pr"],"state":"blocked"}
     try:
         require(row.get("candidate") and row.get("handoff"),"missing current candidate/handoff")
-        pr=eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg)
+        if cfg["mode"]=="shadow":
+            pr=eligible(api,row,policy,cfg,handoff_check,negative_observation=True)
+        else:
+            pr=eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg)
         snapshot=existing.binding(REPO,row,existing.digest({"integration":policy,"executor":cfg}))
         result["snapshot"]=snapshot
+        if cfg["mode"]=="shadow" and pr.get("mergeable_state") in ("blocked","unstable"):
+            # Read-only diagnostic, never a merge candidate. Do not require a
+            # merge grant merely to explain a verified negative check.
+            baseline(api,cfg)
+            ordinary.observe_failure(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log)
+            result["reason"]="required CI failed (verified exact candidate)"
+            return result
+        require(pr.get("mergeable_state")=="clean","native mergeability requires attention")
         expected=grant_binding if grant_binding is not None else snapshot
         auth=existing.authorization(api,pr,expected,cfg,clock())
         protection=baseline(api,cfg)

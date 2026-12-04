@@ -116,7 +116,8 @@ def run_inventory(api,snap,wid,*,allow_dispatch=False):
     require(len({r["id"] for r in rows})==len(rows),"ambiguous native CI inventory")
     return rows
 
-def latest_run(api,snap,wid,*,allow_dispatch=False):
+def latest_run(api,snap,wid,*,allow_dispatch=False,conclusion="success"):
+    require(conclusion in ("success","failure"),"invalid CI observation conclusion")
     rows=run_inventory(api,snap,wid,allow_dispatch=allow_dispatch)
     require(bool(rows),"no fresh ordinary CI run")
     newest = max(rows, key=lambda r:r["id"])
@@ -127,7 +128,7 @@ def latest_run(api,snap,wid,*,allow_dispatch=False):
         keys+=("head_branch",)
     require(all(run.get(k) == newest.get(k) for k in keys)
             and all((run.get(k) or {}).get("full_name") == REPO for k in ("repository","head_repository"))
-            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and run.get("status") == "completed" and run.get("conclusion") == conclusion
             and positive(run.get("run_attempt")) and positive(run.get("check_suite_id")),
             "latest ordinary CI run pending, failed or changed")
     # GitHub may return an empty pull_requests array on a real PR run.
@@ -139,7 +140,8 @@ def latest_run(api,snap,wid,*,allow_dispatch=False):
             "ordinary CI run PR identity mismatch")
     return {k:run[k] for k in keys}
 
-def job(api, snap, run):
+def job(api, snap, run, *, conclusion="success"):
+    require(conclusion in ("success","failure"),"invalid CI job observation conclusion")
     rid, attempt = run["id"], run["run_attempt"]
     result = api.get(f"/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100")
     jobs = result["jobs"]
@@ -148,7 +150,7 @@ def job(api, snap, run):
     jid = j.get("id")
     require(positive(jid) and j.get("run_id")==rid and j.get("run_attempt")==attempt
             and j.get("head_sha")==snap["head"] and j.get("name")==CONTEXT
-            and j.get("status")=="completed" and j.get("conclusion")=="success"
+            and j.get("status")=="completed" and j.get("conclusion")==conclusion
             and j.get("check_run_url")==api.root+"/check-runs/"+str(jid),
             "ordinary CI job identity or result mismatch")
     steps = j.get("steps")
@@ -163,6 +165,16 @@ def job(api, snap, run):
             "ordinary CI steps missing or reordered")
     changed = any(p.startswith("libraries/tyr-library/") or p=="libraries/tyr-library"
                   or p==".github/workflows/tyr-library.yml" for p in snap["paths"])
+    if conclusion=="failure":
+        # Negative evidence only: checkout and identity must have succeeded;
+        # require a genuinely failed applicable validation step, not a canceled
+        # run, missing checkout, or unrelated failure after tests.
+        require(all(names[name].get("status")=="completed" and names[name].get("conclusion")=="success"
+                    for name in CORE_STEPS[:2]),"failed CI exact checkout steps unverified")
+        applicable=(*CORE_STEPS[2:],*(LIBRARY_STEPS if changed else ()),FINAL_STEP)
+        require(any(names[name].get("status")=="completed" and names[name].get("conclusion")=="failure"
+                    for name in applicable),"no failed applicable validation step")
+        return jid
     for name in expected:
         want = "skipped" if name in LIBRARY_STEPS and not changed else "success"
         require(names[name].get("status")=="completed" and names[name].get("conclusion")==want,
@@ -173,7 +185,8 @@ def job(api, snap, run):
             "ordinary CI unexpected unsuccessful step")
     return jid
 
-def check(api,snap,run,jid):
+def check(api,snap,run,jid,*,conclusion="success"):
+    require(conclusion in ("success","failure"),"invalid native check observation conclusion")
     rows = list(api.pages("/commits/"+snap["head"]+"/check-runs?filter=all","check_runs"))
     require(len(rows)<=1000 and all(positive(r.get("id")) for r in rows)
             and len({r["id"] for r in rows})==len(rows),"ordinary check inventory ambiguous")
@@ -183,7 +196,7 @@ def check(api,snap,run,jid):
     require(c["id"]==jid and c.get("head_sha")==snap["head"]
             and (c.get("check_suite") or {}).get("id")==run["check_suite_id"]
             and c.get("details_url")==f"https://github.com/{REPO}/actions/runs/{run['id']}/job/{jid}"
-            and c.get("status")=="completed" and c.get("conclusion")=="success",
+            and c.get("status")=="completed" and c.get("conclusion")==conclusion,
             "native required check does not match newest exact CI job")
     return c["id"]
 
@@ -233,3 +246,24 @@ def observe(api,row,*,workflow_blob,read_log,allow_dispatch=False):
              "workflow_id":wid,"workflow_blob":blob,"context":CONTEXT,"app_id":APP_ID,
              **{k:snap[k] for k in ("head","base","candidate","tree")}}
     return validate_receipt(receipt,snap)
+
+def observe_failure(api,row,*,workflow_blob,read_log):
+    """Exact negative evidence only. Cannot be passed to validate_receipt."""
+    require(api.root=="https://api.github.com/repos/"+REPO and callable(read_log),
+            "ordinary failure API scope invalid")
+    blob=sha(workflow_blob)
+    snap=live(api,row)
+    wid=workflow(api,snap,blob)
+    run=latest_run(api,snap,wid,conclusion="failure")
+    jid=job(api,snap,run,conclusion="failure")
+    cid=check(api,snap,run,jid,conclusion="failure")
+    log_proof(read_log(jid),snap)
+    require(live(api,row)==snap and workflow(api,snap,blob)==wid
+            and latest_run(api,snap,wid,conclusion="failure")==run
+            and job(api,snap,run,conclusion="failure")==jid
+            and check(api,snap,run,jid,conclusion="failure")==cid,
+            "failed ordinary CI evidence changed during observation")
+    return {"kind":"ordinary-pr-failure","run_id":run["id"],"run_attempt":run["run_attempt"],
+            "job_id":jid,"check_run_id":cid,"check_suite_id":run["check_suite_id"],
+            "workflow_id":wid,"workflow_blob":blob,"context":CONTEXT,"app_id":APP_ID,
+            **{k:snap[k] for k in ("head","base","candidate","tree")}}

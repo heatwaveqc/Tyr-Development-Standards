@@ -30,7 +30,9 @@ class ShadowInstallationTests(unittest.TestCase):
         self.assertIn('mirror_path,Path(__file__).resolve()',Path(shadow.__file__).read_text())
         self.assertIn('clean.config_from_mirror(cfg,policy,mirror_path.read_text(encoding="utf-8"))',
                       Path(shadow.__file__).read_text())
-        self.assertEqual(cfg["allowed_paths"],["docs/integration-shadow-pilot.md"])
+        self.assertEqual(cfg["allowed_paths"],["docs/integration-shadow-pilot.md",
+                                               "tests/test_shadow_failed_ci_fixture.py"])
+        self.assertEqual(cfg["allowed_paths"],policy["ordinary_policy"]["main"]["paths"])
         self.assertEqual(cfg["ledger"]["issue_number"],policy["ledger_issue"])
         self.assertIn("ref: '"+cfg["tooling_sha"]+"'",caller)
         self.assertEqual(cfg["candidate_workflow_blob"],
