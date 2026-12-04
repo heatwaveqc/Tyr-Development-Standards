@@ -142,6 +142,10 @@ def validate_config(cfg, policy,*,profile=None):
                 and l["issue_id"]==cfg["authorization"]["issue_id"]!=6771650296
                 and PILOT_LEDGER_WRITER not in cfg["integrator_ids"],
                 "consumer native authority mismatch")
+        require(all(p!="docs/repository-settings.md" and
+                    not any(p==prefix or p.startswith(prefix) for prefix in existing.RESTRICTED)
+                    for p in cfg["allowed_paths"]),
+                "consumer control/infrastructure paths excluded")
     return cfg
 
 def config_from_mirror(cfg,policy,markdown=None,*,profile=None):
@@ -348,7 +352,43 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
         # Only locally generated diagnostic strings; never output arbitrary API prose.
         if type(exc) is ValueError:
             result["reason"]=str(exc)[:200] if str(exc) in SAFE_REASONS else "eligibility/evidence hold: ValueError"
+        if profile and isinstance(exc,ordinary.ReceiptStop):
+            result["reason_code"]="ci"
+    if profile and result["state"]!="shadow-pass":
+        result.setdefault("reason_code",consumer_reason(result.get("reason")))
     return result
+
+def consumer_reason(reason):
+    # Fixed classifications only; never expose raw errors or API prose.
+    if reason=="missing or invalid authenticated control authorization":
+        return "authorization"
+    if reason in ("overlapping queued paths","overlapping intervening target changes",
+                  "overlapping open PR paths"):
+        return "file-overlap"
+    if reason in ("clean baseline advance requires refresh/review","base or prospective commit moved",
+                  "target moved during inventory; no exact candidate",
+                  "base snapshot stale; no verified current prospective merge"):
+        return "stale"
+    if reason in ("unapproved or incomplete changed paths","infrastructure paths excluded from pilot"):
+        return "path-scope"
+    if reason in ("effective native rules differ from reviewed baseline","known repository/protection drift",
+                  "visible native settings contradict verified baseline"):
+        return "protection"
+    if reason=="dependency not merged into target":
+        return "dependency"
+    if reason in ("native mergeability requires attention","mergeability false or pending; no exact candidate"):
+        return "native-mergeability"
+    if reason=="explicit QA obligations missing":
+        return "qa"
+    if reason=="grant already attempted":
+        return "consumed"
+    if reason in ("other head CI pending or failed","required CI failed (verified exact candidate)"):
+        return "ci"
+    return "evidence-hold"
+
+CONSUMER_REASON_CODES=frozenset({"authorization","file-overlap","stale","path-scope",
+                                "protection","dependency","native-mergeability","qa","consumed",
+                                "ci","evidence-hold"})
 
 SAFE_REASONS={"overlapping queued paths","overlapping intervening target changes",
               "clean baseline advance requires refresh/review","native mergeability requires attention",
@@ -563,9 +603,11 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
         if row["target"]!=target:
             continue
         if not row.get("candidate"):
-            if not enabled:
+            if not enabled or profile:
                 diagnostic=missing_candidate_decision(api,row,**scope)
                 if diagnostic is not None:
+                    if profile:
+                        diagnostic["reason_code"]=consumer_reason(diagnostic.get("reason"))
                     outcomes.append(diagnostic)
             continue
         result=evaluate(api,row,policy,cfg,read_log,clock,
@@ -576,12 +618,16 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
         auth=result["authorization"]
         if auth["review_id"] in consumed:
             result.update(state="blocked",reason="grant already attempted")
+            if profile:
+                result["reason_code"]="consumed"
             continue
         issue=row["handoff"]["acceptance"]
         obligations=qa.get(issue)
         if not isinstance(obligations,list) or len(obligations)>50 or not all(
                 isinstance(x,str) and 0<len(x)<=500 for x in obligations):
             result.update(state="blocked",reason="explicit QA obligations missing")
+            if profile:
+                result["reason_code"]="qa"
             continue
         if not enabled:
             continue
@@ -1012,6 +1058,8 @@ def bounded_output(result,run_id,run_attempt,*,profile=None):
                         projected["receipt"]=project_receipt(receipt)
             except (ValueError,KeyError,TypeError,AttributeError):
                 projected["state"]="hold"
+        if profile and isinstance(value.get("reason_code"),str) and value["reason_code"] in CONSUMER_REASON_CODES:
+            projected["reason_code"]=value["reason_code"]
         reason=value.get("reason")
         if isinstance(reason,str) and reason in SAFE_REASONS | {"no current grant","grant already attempted",
                 "explicit QA obligations missing","required CI failed (verified exact candidate)"}:
