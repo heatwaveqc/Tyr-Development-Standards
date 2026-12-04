@@ -156,6 +156,55 @@ class AdvanceControllerTests(unittest.TestCase):
         self.run_inventory.return_value=[{"id":21,"status":"queued","conclusion":None}]
         self.assertEqual(self.run_once()["state"],"awaiting-fresh-ci")
         self.assertEqual(self.writer.dispatches,[])
+    def placeholder(self):
+        self.run_inventory.return_value=[{"id":22,"status":"completed","conclusion":"action_required"}]
+        evidence={"run_id":22,"check_suite_id":30,"head":self.new_head,
+                  "base":self.new_base,"candidate":self.candidate,"tree":self.new_tree}
+        return patch.object(ordinary,"approval_placeholder",return_value=evidence)
+
+    def test_verified_placeholder_dispatches_once_then_exact_ci_can_merge(self):
+        self.observed()
+        with self.placeholder():
+            result=self.run_once()
+            self.assertEqual(result["state"],"awaiting-fresh-ci")
+            self.assertEqual(result["ci_placeholder_run_id"],22)
+            self.assertEqual(self.writer.dispatches,[("feature/test",self.snap)])
+            self.assertEqual(self.run_once()["state"],"awaiting-fresh-ci")
+            self.assertEqual(len(self.writer.dispatches),1)
+        self.run_inventory.return_value=[{"id":22,"status":"completed","conclusion":"action_required"},
+                                         {"id":23,"status":"completed","conclusion":"success"}]
+        with patch.object(clean.native,"acquire",return_value={"state":"integrated","merge_commit":"f"*40}):
+            self.assertEqual(self.run_once()["state"],"integrated")
+        self.assertEqual(len(self.writer.calls),1)
+
+    def test_unverified_placeholder_holds_without_dispatch_or_merge(self):
+        self.observed()
+        with self.placeholder() as proof:
+            proof.side_effect=ordinary.ReceiptStop("unverified")
+            self.assertEqual(self.run_once()["state"],"hold")
+        self.assertEqual(self.writer.dispatches,[])
+        self.assertEqual(self.writer.calls,[])
+        self.assertIsNone(a.records(self.api,self.cfg,clean)[0][self.key]["ci"])
+
+    def test_changed_placeholder_after_checkpoint_never_dispatches_or_retries(self):
+        self.observed()
+        with self.placeholder() as proof:
+            evidence=proof.return_value
+            proof.side_effect=[evidence,evidence,ordinary.ReceiptStop("job appeared")]
+            self.assertEqual(self.run_once()["state"],"hold")
+        self.assertIsNotNone(a.records(self.api,self.cfg,clean)[0][self.key]["ci"])
+        with self.placeholder():
+            self.assertEqual(self.run_once()["state"],"awaiting-fresh-ci")
+        self.assertEqual(self.writer.dispatches,[])
+        self.assertEqual(self.writer.calls,[])
+
+    def test_placeholder_with_other_run_does_not_dispatch(self):
+        self.observed()
+        with self.placeholder():
+            self.run_inventory.return_value.append({"id":21,"status":"queued","conclusion":None})
+            self.assertEqual(self.run_once()["state"],"hold")
+        self.assertEqual(self.writer.dispatches,[])
+
     def test_stale_green_never_merges(self):
         self.observed()
         self.run_inventory.return_value=[{"id":21,"status":"completed","conclusion":"success"}]

@@ -909,6 +909,8 @@ def bounded_output(result,run_id,run_attempt):
             out["key"]=key
         if result.get("retry_allowed") is False:
             out["retry_allowed"]=False
+        if ident(result.get("ci_placeholder_run_id")):
+            out["ci_placeholder_run_id"]=result["ci_placeholder_run_id"]
         if isinstance(result.get("result"),dict):
             out["result"]=row(result["result"])
         if isinstance(result.get("snapshot"),dict):
