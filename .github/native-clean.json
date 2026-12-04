@@ -3,7 +3,7 @@
   "mode": "native",
   "repository": "heatwaveqc/Tyr-Development-Standards",
   "target": "main",
-  "tooling_sha": "4a82a883e8bfb75d2613aafe1f0fc85a913a4a27",
+  "tooling_sha": "116750051845a33bb0e8c447b3dd95c9c43b2656",
   "caller": "native-clean.yml",
   "candidate_workflow_blob": "d8e85f46a2275e2b8fd0673ebffefc7cb4715952",
   "allowed_paths": [
@@ -73,5 +73,5 @@
       15368
     ]
   },
-  "allow_clean_advance": true
+  "allow_clean_advance": false
 }

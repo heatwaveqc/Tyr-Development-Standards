@@ -837,7 +837,7 @@ def trusted(api,cfg,env,event,*,clock=utc,observe_only=False):
                 "trust-ci-completion")
 
 def native_opt_in(cfg,env):
-    """The reviewed local pilot needs both the mode and literal job opt-in."""
+    """The reviewed local pilot is exact-current only, with literal job opt-in."""
     enabled=env.get("TYR_NATIVE_INTEGRATION_ENABLED")=="true"
     require((cfg["mode"]=="native")==enabled,"native mode/opt-in mismatch")
     if enabled:
@@ -847,7 +847,7 @@ def native_opt_in(cfg,env):
                 and cfg["authorization"]=={"mode":"issue-comment","issue_number":48,
                                           "issue_id":6771650296,"allowed_app_ids":[None,1144995]}
                 and cfg["allowed_paths"]==["docs/integration-shadow-pilot.md"]
-                and cfg["caller"]=="native-clean.yml" and cfg.get("allow_clean_advance") is True,
+                and cfg["caller"]=="native-clean.yml" and cfg.get("allow_clean_advance") is False,
                 "native pilot scope/identity mismatch")
     return enabled
 

@@ -222,6 +222,22 @@ class AdvanceControllerTests(unittest.TestCase):
         self.cfg["allow_clean_advance"]=False
         self.assertEqual(self.run_once()["state"],"hold")
         self.assertEqual(len(self.writer.updates),1)
+    def test_disabled_config_preserves_terminal_records_and_skips_advancement(self):
+        self.observed()
+        self.check_authority.side_effect=ValueError("revoked")
+        self.assertEqual(self.run_once()["state"],"advance-stopped")
+        before=copy.deepcopy(self.api.responses["/issues/48/comments"])
+        self.cfg["allow_clean_advance"]=False
+        with patch.object(a,"cycle",side_effect=AssertionError("advance disabled")) as cycle, \
+             patch.object(clean.queue,"inventory",return_value={"rows":[]}):
+            self.assertEqual(self.run_once()["state"],"idle")
+        cycle.assert_not_called()
+        self.assertEqual(self.api.responses["/issues/48/comments"],before)
+        self.assertEqual(a.records(self.api,self.cfg,clean)[0][self.key]["stop"]["reason"],"authorization-ended")
+        self.assertEqual(len(self.writer.updates),1)
+        self.assertEqual(self.writer.dispatches,[])
+        self.assertEqual(self.writer.calls,[])
+
     def test_native_routes_and_exact_payloads(self):
         w=clean.NativeWriter(self.api)
         with patch.object(w,"request") as send:
