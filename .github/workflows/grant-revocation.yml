@@ -6,9 +6,6 @@ on:
     - cron: '5,35 * * * *'
   workflow_dispatch:
 permissions: {}
-concurrency:
-  group: tyr-native-integration-main
-  cancel-in-progress: false
 jobs:
   revoke:
     if: >-
@@ -22,6 +19,9 @@ jobs:
     permissions:
       contents: read
       issues: write
+    concurrency:
+      group: tyr-native-integration-main
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
