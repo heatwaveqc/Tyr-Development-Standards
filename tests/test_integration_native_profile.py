@@ -21,9 +21,9 @@ def config(repository=REPO,target=TARGET):
     raw={"repository":repository,"target":target,"caller":"native-clean.yml",
          "allow_clean_advance":False,"candidate_workflow_blob":BLOB,
          "allowed_paths":["docs/example.md"],
-         "native_profile":{"repository_id":123456,"workflow":"module-ci.yml",
-                           "workflow_id":10,"context":CONTEXT,"app_id":15368,
-                           "required_steps":list(STEPS),"identity_format":"module-commit-v1"}}
+         "native_profile":{"repository_id":123456,"gates":[{"workflow":"module-ci.yml",
+                           "workflow_id":10,"workflow_blob":BLOB,"context":CONTEXT,"app_id":15368,
+                           "required_steps":list(STEPS),"identity_format":"module-commit-v1"}]}}
     policy={"repository":repository,"default_branch":"main","targets":[target],
             "candidate_targets":[target],"ordinary_policy":{
                 target:{"paths":["docs/example.md"],"workflows":{
@@ -70,7 +70,10 @@ class ProfileTests(unittest.TestCase):
                             ("required_steps",["a","b","a"]),("identity_format","arbitrary"),
                             ("repository_id",True)):
             bad=copy.deepcopy(raw)
-            bad["native_profile"][field]=value
+            if field=="repository_id":
+                bad["native_profile"][field]=value
+            else:
+                bad["native_profile"]["gates"][0][field]=value
             with self.subTest(field=field),self.assertRaises(ValueError):
                 profile.load(bad,policy,env)
         for value in (True,None,0):
@@ -192,7 +195,8 @@ class ConsumerControllerTests(unittest.TestCase):
         auth["binding"]=snap
         auth["control"].update(issue_number=12,issue_id=8765432)
         self.result=dict(copy.deepcopy(fixtures.PASS),snapshot=snap,authorization=auth,
-                         receipt=dict(fixtures.RECEIPT,context=CONTEXT,workflow_blob=BLOB))
+                         receipt={"kind":"ordinary-pr-set","receipts":[
+                             dict(fixtures.RECEIPT,context=CONTEXT,workflow_blob=BLOB)]})
         self.merges=[]
         class Writer:
             def record(inner,issue,body):
@@ -256,6 +260,214 @@ class ConsumerControllerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.record(48,m.MARKER+"{}")
             send.assert_not_called()
+
+AUX="natural-spawn-static"
+AUX_STEPS=["Run actions/checkout@v4",
+           "Preserve natural spawn-only rules, summon exemption and goal deduplication"]
+
+def multi_config(*,separate=False):
+    raw,policy,env=config()
+    gate=dict(raw["native_profile"]["gates"][0],context=AUX,required_steps=AUX_STEPS,
+              identity_format="checkout-v1")
+    if separate:
+        gate.update(workflow="static-ci.yml",workflow_id=11,workflow_blob="f"*40)
+    raw["native_profile"]["gates"].append(gate)
+    workflows=policy["ordinary_policy"]["main"]["workflows"]
+    if separate:
+        workflows["static-ci.yml"]={"blob":"f"*40,"jobs":[AUX],"allowed_skipped":[]}
+    else:
+        workflows["module-ci.yml"]["jobs"].append(AUX)
+    return raw,policy,env
+
+class RequiredGateSetTests(unittest.TestCase):
+    def setUp(self):
+        # Compose the exact existing single-job fixture rather than inheriting
+        # TestCase and accidentally rerunning all singleton tests.
+        base=ConsumerReceiptTests()
+        base.setUp()
+        self.f=base.f
+        self.repo=base.repo
+        self.raw,self.policy,self.env=multi_config()
+        self.profile=profile.load(self.raw,self.policy,self.env)
+        f=self.f
+        self.aux_job=dict(f.job,id=41,name=AUX,check_run_url=f.api.root+"/check-runs/41",
+                          steps=[{"name":n,"number":i,"status":"completed","conclusion":"success"}
+                                 for i,n in enumerate(AUX_STEPS,1)])
+        self.aux_check=dict(f.check,id=41,name=AUX,details_url="https://github.com/"+REPO+"/actions/runs/20/job/41")
+        f.jobs["jobs"].append(self.aux_job)
+        f.jobs["total_count"]=2
+        f.checks.append(self.aux_check)
+        self.aux_log=b"\n".join(f.log.splitlines()[:3])+b"\n"
+        self.calls=[]
+
+    def read_log(self,jid):
+        self.calls.append(jid)
+        if jid==40:
+            return self.f.log
+        if jid==41:
+            return self.aux_log
+        raise AssertionError("wrong log requested")
+
+    def observe(self,**kw):
+        return receipt.observe_bundle(self.f.api,self.f.row,profile=self.profile,
+                                      read_log=kw.get("read_log",self.read_log))
+
+    def test_two_jobs_one_workflow_both_required_and_persisted(self):
+        got=self.observe()
+        self.assertEqual(self.calls,[40,41])
+        self.assertEqual([x["context"] for x in got["receipts"]],[CONTEXT,AUX])
+        self.assertEqual({x["run_id"] for x in got["receipts"]},{20})
+        snap=receipt.live(self.f.api,self.f.row,profile=self.profile)
+        self.assertEqual(receipt.validate_bundle(got,snap,profile=self.profile),got)
+        for items in (got["receipts"][:1],list(reversed(got["receipts"])),
+                      [got["receipts"][0],got["receipts"][0]],
+                      [got["receipts"][0],dict(got["receipts"][1],run_attempt=2)],
+                      [got["receipts"][0],dict(got["receipts"][1],tree="f"*40)]):
+            with self.subTest(items=items),self.assertRaises(receipt.ReceiptStop):
+                receipt.validate_bundle(dict(got,receipts=items),snap,profile=self.profile)
+
+    def test_missing_extra_duplicate_failed_and_skipped_jobs_hold(self):
+        f=self.f
+        for jobs,count in (([f.job],1),([f.job,self.aux_job],3),
+                           ([f.job,self.aux_job,dict(self.aux_job,id=42)],3),
+                           ([f.job,dict(self.aux_job,id=40)],2),
+                           ([f.job,dict(self.aux_job,name="unknown")],2),
+                           ([f.job,dict(self.aux_job,conclusion="failure")],2),
+                           ([f.job,dict(self.aux_job,conclusion="skipped")],2)):
+            f.jobs.update(jobs=jobs,total_count=count)
+            with self.subTest(count=count,jobs=jobs),self.assertRaises(receipt.ReceiptStop):
+                self.observe()
+        f.jobs.update(jobs=[f.job,self.aux_job],total_count=2)
+        for field,value in (("run_attempt",2),("head_sha","f"*40),("run_id",21)):
+            old=self.aux_job[field]
+            self.aux_job[field]=value
+            with self.subTest(field=field),self.assertRaises(receipt.ReceiptStop):
+                self.observe()
+            self.aux_job[field]=old
+
+    def test_missing_wrong_app_or_stale_aux_checkout_holds(self):
+        f=self.f
+        for key,value in (("app",{"id":1144995}),("head_sha","f"*40),("check_suite",{"id":99})):
+            old=self.aux_check[key]
+            self.aux_check[key]=value
+            with self.subTest(key=key),self.assertRaises(receipt.ReceiptStop):
+                self.observe()
+            self.aux_check[key]=old
+        self.aux_log=self.aux_log.replace(f.candidate.encode(),b"f"*40)
+        with self.assertRaises(receipt.ReceiptStop):
+            self.observe()
+
+    def test_recheck_detects_newer_primary_check_while_reading_aux(self):
+        def read(jid):
+            if jid==41:
+                self.f.checks.append(dict(self.f.check,id=90))
+            return self.read_log(jid)
+        with self.assertRaises(receipt.ReceiptStop):
+            self.observe(read_log=read)
+
+    def test_config_rejects_omitted_gate_conflicting_workflow_and_duplicate_context(self):
+        for field,value in (("context",CONTEXT),("workflow_id",11),("workflow_blob","f"*40),
+                            ("app_id",1144995),("required_steps",["test","checkout"])):
+            bad=copy.deepcopy(self.raw)
+            bad["native_profile"]["gates"][1][field]=value
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                profile.load(bad,self.policy,self.env)
+        bad=copy.deepcopy(self.raw)
+        bad["native_profile"]["gates"].pop()
+        with self.assertRaises(ValueError):
+            profile.load(bad,self.policy,self.env)
+
+    def test_two_workflows_require_distinct_exact_receipts(self):
+        raw,policy,env=multi_config(separate=True)
+        self.profile=profile.load(raw,policy,env)
+        f=self.f
+        # The two gates have independent native workflow/run/suite IDs.
+        f.jobs.update(jobs=[f.job],total_count=1)
+        secondary=dict(f.run,id=21,workflow_id=11,path=".github/workflows/static-ci.yml",check_suite_id=31)
+        self.aux_job["run_id"]=21
+        self.aux_check.update(check_suite={"id":31},
+                              details_url="https://github.com/"+REPO+"/actions/runs/21/job/41")
+        f.responses["/actions/workflows/static-ci.yml"]={"id":11,"path":".github/workflows/static-ci.yml","state":"active"}
+        f.responses["/actions/workflows/static-ci.yml/runs?event=pull_request&head_sha="+f.head+"&per_page=100"]={
+            "total_count":1,"workflow_runs":[secondary]}
+        f.responses["/actions/runs/21"]=secondary
+        f.responses["/actions/runs/21/attempts/1/jobs?per_page=100"]={"total_count":1,"jobs":[self.aux_job]}
+        for sha in (f.base,f.head,f.candidate):
+            f.responses["/contents/.github/workflows/static-ci.yml?ref="+sha]={"sha":"f"*40}
+        got=self.observe()
+        self.assertEqual([item["run_id"] for item in got["receipts"]],[20,21])
+        f.responses["/contents/.github/workflows/static-ci.yml?ref="+f.head]["sha"]="e"*40
+        with self.assertRaises(receipt.ReceiptStop):
+            self.observe()
+
+    def test_singleton_uses_same_receipt_set_without_auxiliary_gate(self):
+        single=ConsumerReceiptTests()
+        single.setUp()
+        got=receipt.observe_bundle(single.f.api,single.f.row,profile=single.profile,
+                                   read_log=lambda jid:single.f.log)
+        self.assertEqual(len(got["receipts"]),1)
+        self.assertEqual(got["receipts"][0]["context"],CONTEXT)
+
+class RequiredGateControllerTests(unittest.TestCase):
+    def test_baseline_matches_all_required_contexts_and_submit_refuses_partial(self):
+        from unittest.mock import patch
+        base=ConsumerControllerTests()
+        base.setUp()
+        raw,policy,env=multi_config()
+        policy["ledger_issue"]=12
+        p=profile.load(raw,policy,env)
+        cfg=base.cfg
+        cfg.update(raw)
+        checks=cfg["baseline"]["rules"][-1]["parameters"]["required_status_checks"]
+        checks.append({"context":AUX,"integration_id":15368})
+        m=base.clean
+        self.assertEqual(m.validate_config(cfg,policy,profile=p),cfg)
+        for wrong in (checks[:1],checks+[checks[0]],
+                      [checks[0],dict(checks[1],integration_id=1144995)]):
+            bad=copy.deepcopy(cfg)
+            bad["baseline"]["rules"][-1]["parameters"]["required_status_checks"]=wrong
+            with self.assertRaises(ValueError):
+                m.validate_config(bad,policy,profile=p)
+        base.profile=p
+        base.policy=policy
+        with patch.object(m.queue,"inventory",return_value={"rows":[base.row]}), \
+             patch.object(m,"evaluate",return_value=base.result):
+            with self.assertRaises(receipt.ReceiptStop):
+                base.run_once()
+        self.assertEqual(base.merges,[])
+        self.assertEqual(base.api.responses["/issues/12/comments"],[])
+
+    def test_complete_multi_gate_merge_replay_and_bounded_output(self):
+        from unittest.mock import patch
+        base=ConsumerControllerTests()
+        base.setUp()
+        raw,policy,env=multi_config()
+        policy["ledger_issue"]=12
+        p=profile.load(raw,policy,env)
+        base.cfg.update(raw)
+        base.cfg["baseline"]["rules"][-1]["parameters"]["required_status_checks"].append(
+            {"context":AUX,"integration_id":15368})
+        base.profile=p
+        base.policy=policy
+        first=base.result["receipt"]["receipts"][0]
+        base.result["receipt"]["receipts"].append(dict(first,context=AUX,job_id=41,check_run_id=41))
+        m=base.clean
+        with patch.object(m.queue,"inventory",return_value={"rows":[base.row]}), \
+             patch.object(m,"evaluate",return_value=base.result), \
+             patch.object(m.existing,"live_candidate",return_value={}), \
+             patch.object(m.existing,"authorization",return_value=base.result["authorization"]), \
+             patch.object(m.native,"acquire",return_value={"state":"integrated","merge_commit":"f"*40}):
+            result=base.run_once()
+            self.assertEqual(result["state"],"integrated")
+            self.assertEqual(base.run_once()["results"][0]["reason"],"grant already attempted")
+        out=m.bounded_output(result,70,1,profile=p)
+        self.assertEqual(out["state"],"integrated")
+        self.assertEqual([x["job_id"] for x in out["receipt"]["receipts"]],[40,41])
+        self.assertEqual(len(base.merges),1)
+        self.assertEqual(len(base.api.responses["/issues/12/comments"]),2)
+        bad=copy.deepcopy(result)
+        bad["receipt"]["receipts"][1]["candidate"]="f"*40
+        self.assertEqual(m.bounded_output(bad,70,1,profile=p)["state"],"hold")
 
 if __name__=="__main__":
     unittest.main()
