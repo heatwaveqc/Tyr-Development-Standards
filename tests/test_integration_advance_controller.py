@@ -103,6 +103,8 @@ class AdvanceControllerTests(unittest.TestCase):
         self.cfg["mode"]="shadow"
         self.assertEqual(self.run_once()["state"],"shadow-advance")
         self.assertEqual(self.writer.updates,[])
+        self.assertEqual(self.writer.dispatches,[])
+        self.assertEqual(self.writer.calls,[])
         self.assertEqual(self.api.responses["/issues/48/comments"],[])
     def test_uncertain_update_not_reissued(self):
         self.writer.update_error=OSError("lost response")
