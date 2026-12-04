@@ -156,8 +156,10 @@ def curseforge(dep, target, request=get_json, api_key=None):
         for f in data:
             if str(f["modId"]) != project:
                 raise SurveyError("CurseForge project mismatch")
+            if str(f["id"]) == file_id:
+                continue
             channel = channels.get(f["releaseType"])
-            if str(f["id"]) == file_id or channel not in target["channels"]:
+            if channel not in target["channels"]:
                 continue
             if target["minecraft"] not in f["gameVersions"]:
                 continue
