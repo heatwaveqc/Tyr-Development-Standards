@@ -140,3 +140,24 @@ class ShadowInstallationTests(unittest.TestCase):
         self.assertEqual(shadow.merge_setting({"allow_merge_commit":False}),"false")
         for value in (None,1,"private arbitrary value",[],{}):
             self.assertEqual(shadow.merge_setting({"allow_merge_commit":value}),"other")
+
+    def test_named_trust_failure_and_candidate_log_projection(self):
+        rows=[]
+        self.assertIsNone(shadow.summary_probe(rows,"Trust",Mock(side_effect=shadow.ProbeHold("trust-schedule-run"))))
+        self.assertEqual(rows,[("Trust","HOLD: trust-schedule-run")])
+        snap={"repository":clean.REPO,"target":"main","pr":75,"head":"a"*40,"base":"b"*40,
+              "candidate":"c"*40,"tree":"d"*40,"scope":"1"*64,"paths":"2"*64,"policy":"3"*64}
+        result={"state":"shadow","results":[{"pr":75,"state":"blocked","snapshot":snap,
+                "reason":"no current grant","authorization":{"review":"private prose"}},
+                {"pr":76,"state":"blocked","snapshot":snap,"reason":"<secret>"}]}
+        lines=shadow.decision_lines(result)
+        self.assertEqual(len(lines),2)
+        first=json.loads(lines[0].split(": ",1)[1])
+        self.assertEqual(first["snapshot"],snap)
+        self.assertEqual(first["decision"],"blocked")
+        self.assertIn(lines[0],shadow.report([],result))
+        self.assertNotIn("private prose","".join(lines))
+        second=json.loads(lines[1].split(": ",1)[1])
+        self.assertIsNone(second["snapshot"])
+        self.assertEqual(second["head"],"invalid snapshot")
+        self.assertNotIn("<secret>",lines[1])
