@@ -19,7 +19,7 @@ class RevocationInstallationTests(unittest.TestCase):
         self.assertNotIn("write-all",wf)
         self.assertNotIn("secrets.",wf)
         self.assertNotIn("pull_request_target:",wf)
-        self.assertNotIn("issues: write",shadow)
+        self.assertNotIn("issues: write",shadow.split("  native:\n",1)[0])
         self.assertIn("group: tyr-native-integration-main",wf)
         self.assertIn("group: tyr-native-integration-main",shadow)
         self.assertIn("cancel-in-progress: false",wf)
@@ -36,39 +36,40 @@ class RevocationInstallationTests(unittest.TestCase):
         self.assertIn("tooling/scripts/integration_grant_revocation.py --local local",wf)
 
     def test_only_eligible_jobs_share_serialization(self):
-        # The workflow-level lock admits every issue_comment before job.if.
-        # Lock only the filtered job, without changing cross-caller serialization.
+        # Both native/observation jobs and revocation must serialize only
+        # after their mutually exclusive eligibility filters.
         for name, job, command in (
             ("native-clean.yml", "shadow", "refresh"),
+            ("native-clean.yml", "native", "execute"),
             ("grant-revocation.yml", "revoke", "revoke"),
         ):
-            with self.subTest(caller=name):
+            with self.subTest(caller=name,job=job):
                 wf=(ROOT/".github/workflows"/name).read_text()
                 self.assertNotRegex(wf, r"(?m)^concurrency:")
-                self.assertEqual(re.findall(r"(?m)^ +concurrency:$",wf),
+                section=re.search(r"(?ms)^  "+job+r":\n(.*?)(?=^  [a-z-]+:\n|\Z)",wf).group(1)
+                self.assertEqual(re.findall(r"(?m)^ +concurrency:$",section),
                                  ["    concurrency:"])
-                self.assertEqual(re.findall(r"(?m)^ +group: (.+)$",wf),
+                self.assertEqual(re.findall(r"(?m)^ +group: (.+)$",section),
                                  ["tyr-native-integration-main"])
-                self.assertEqual(re.findall(r"(?m)^ +cancel-in-progress: (.+)$",wf),
+                self.assertEqual(re.findall(r"(?m)^ +cancel-in-progress: (.+)$",section),
                                  ["false"])
-                self.assertIn("jobs:\n  "+job+":\n    if: >-\n",wf)
-                self.assertIn("    concurrency:\n"
-                              "      group: tyr-native-integration-main\n"
-                              "      cancel-in-progress: false\n",wf)
-                # Folded YAML expression continuation has six or more spaces;
-                # extract through the next job-level key instead.
-                guard=re.search(r"(?ms)^    if: >-\n(.*?)(?=^    [a-z-]+:)",wf).group(1)
+                guard=re.search(r"(?ms)^    if: >-\n(.*?)(?=^    [a-z-]+:)",section).group(1)
                 for clause in (
                     "github.repository == 'heatwaveqc/Tyr-Development-Standards'",
                     "github.ref == 'refs/heads/main'",
-                    "github.event_name != 'issue_comment'",
                     "github.event.issue.number == 48",
                     "github.event.issue.id == 6771650296",
                     "!github.event.issue.pull_request",
                     "startsWith(github.event.comment.body, 'tyr-integration-"+command+":v1 ')",
                 ):
                     self.assertIn(clause,guard)
-                if name=="native-clean.yml":
+                if job=="shadow":
+                    self.assertIn("github.event_name == 'issue_comment'",guard)
+                    self.assertNotIn("tyr-integration-execute:v1 ",guard)
+                else:
+                    self.assertIn("github.event_name != 'issue_comment'",guard)
+                    self.assertNotIn("tyr-integration-refresh:v1 ",guard)
+                if job=="native":
                     self.assertIn("github.event_name != 'workflow_run'",guard)
                     self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository",guard)
                     self.assertIn("github.event.workflow_run.event == 'pull_request'",guard)

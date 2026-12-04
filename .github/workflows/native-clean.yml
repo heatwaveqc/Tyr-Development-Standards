@@ -1,4 +1,4 @@
-name: Tyr Shadow — native clean integration
+name: Tyr native clean integration
 on:
   issue_comment:
     types: [created]
@@ -8,26 +8,23 @@ on:
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
-permissions:
-  contents: read
-  actions: read
-  checks: read
-  pull-requests: read
-  issues: read
+permissions: {}
 jobs:
   shadow:
     if: >-
       github.repository == 'heatwaveqc/Tyr-Development-Standards' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name != 'issue_comment' ||
-       (github.event.issue.number == 48 &&
-        github.event.issue.id == 6771650296 &&
-        !github.event.issue.pull_request &&
-        startsWith(github.event.comment.body, 'tyr-integration-refresh:v1 '))) &&
-      (github.event_name != 'workflow_run' ||
-       ((github.event.workflow_run.event == 'pull_request' ||
-         github.event.workflow_run.event == 'workflow_dispatch') &&
-        github.event.workflow_run.head_repository.full_name == github.repository))
+      github.event_name == 'issue_comment' &&
+      github.event.issue.number == 48 &&
+      github.event.issue.id == 6771650296 &&
+      !github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, 'tyr-integration-refresh:v1 ')
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
     concurrency:
       group: tyr-native-integration-main
       cancel-in-progress: false
@@ -44,11 +41,61 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: 'a57df97b9aa397d34d2b5c7443d34005da0ca913'
+          ref: 'bc51024d3ec87112e860ba646e767fc2e5bd2b62'
           persist-credentials: false
           path: tooling
-      - name: Observe native integration without write capability
+      - name: Observe without write capability
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 -B local/scripts/integration_shadow_report.py --local local --tooling tooling
+  native:
+    if: >-
+      github.repository == 'heatwaveqc/Tyr-Development-Standards' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'issue_comment' ||
+       (github.event.issue.number == 48 &&
+        github.event.issue.id == 6771650296 &&
+        !github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, 'tyr-integration-execute:v1 '))) &&
+      (github.event_name != 'workflow_run' ||
+       ((github.event.workflow_run.event == 'pull_request' ||
+         github.event.workflow_run.event == 'workflow_dispatch') &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      checks: read
+    env:
+      TYR_NATIVE_INTEGRATION_ENABLED: 'true'
+    concurrency:
+      group: tyr-native-integration-main
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted local configuration
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: local
+      - name: Checkout immutable reviewed tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: 'bc51024d3ec87112e860ba646e767fc2e5bd2b62'
+          persist-credentials: false
+          path: tooling
+      - name: Execute at most one authorized native integration step
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B tooling/scripts/integration_native_clean.py \
+            --policy local/.github/integration-policy.json \
+            --executor local/.github/native-clean.json \
+            --qa local/.github/integration-qa.json \
+            --settings-mirror local/docs/repository-settings.md \
+            --output "$RUNNER_TEMP/tyr-native-decision.json"
