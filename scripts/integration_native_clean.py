@@ -9,7 +9,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -597,6 +597,10 @@ TRUST_CODES = frozenset({
     "trust-schedule-context","trust-schedule-repository","trust-schedule-workflow",
     "trust-schedule-run","trust-schedule-actor","trust-schedule-payload",
     "trust-schedule-readback",
+    "trust-refresh-mode","trust-refresh-event","trust-refresh-replay",
+    "trust-refresh-issue","trust-refresh-comment","trust-refresh-actor",
+    "trust-refresh-transport","trust-refresh-command","trust-refresh-lease",
+    "trust-refresh-readback",
 })
 
 class TrustStop(ValueError):
@@ -674,7 +678,99 @@ def scheduled_trust(api,cfg,env,event):
         trust_require(key not in event or event[key]==want,"trust-schedule-payload")
     trust_require("workflow_run" not in event,"trust-schedule-payload")
 
-def trusted(api,cfg,env,event):
+REFRESH_MARKER = "tyr-integration-refresh:v1 "
+REFRESH_LEASE = timedelta(hours=2)
+
+def refresh_comment(row,cfg,cid,now):
+    control=cfg["authorization"]
+    root="https://api.github.com/repos/"+REPO
+    trust_require(isinstance(row,dict) and ident(row.get("id")) and row["id"]==cid
+                  and row.get("issue_url")==root+"/issues/"+str(control["issue_number"])
+                  and row.get("url")==root+"/issues/comments/"+str(cid),
+                  "trust-refresh-comment")
+    user=row.get("user")
+    trust_require(isinstance(user,dict) and ident(user.get("id"))
+                  and user["id"] in cfg["integrator_ids"] and user.get("type")=="User"
+                  and isinstance(user.get("login"),str) and bool(user["login"])
+                  and row.get("author_association") in grants.ASSOCIATIONS,
+                  "trust-refresh-actor")
+    trust_require("performed_via_github_app" in row,"trust-refresh-transport")
+    app=row["performed_via_github_app"]
+    trust_require(app is None or (isinstance(app,dict) and ident(app.get("id"))),
+                  "trust-refresh-transport")
+    app_id=None if app is None else app["id"]
+    trust_require(app_id in control["allowed_app_ids"],"trust-refresh-transport")
+    body=row.get("body")
+    trust_require(isinstance(body,str) and len(body)<=1000 and body.startswith(REFRESH_MARKER),
+                  "trust-refresh-command")
+    try:
+        cmd=json.loads(body[len(REFRESH_MARKER):],object_pairs_hook=grants.unique)
+    except (ValueError,TypeError):
+        raise TrustStop("trust-refresh-command") from None
+    trust_require(isinstance(cmd,dict) and set(cmd)=={"intent","repository","issue_id","expires"}
+                  and cmd["intent"]=="observe" and cmd["repository"]==REPO
+                  and ident(cmd["issue_id"]) and cmd["issue_id"]==control["issue_id"],
+                  "trust-refresh-command")
+    try:
+        created=grants.stamp(row.get("created_at"))
+        expires=grants.stamp(cmd["expires"])
+    except (ValueError,TypeError):
+        raise TrustStop("trust-refresh-lease") from None
+    trust_require(row.get("created_at")==row.get("updated_at")
+                  and created<=now<expires<=created+REFRESH_LEASE,"trust-refresh-lease")
+    return (cid,row["issue_url"],row["url"],body,row["created_at"],row["updated_at"],
+            user["id"],user["type"],user["login"],row["author_association"],app_id)
+
+def refresh_trust(api,cfg,env,event,clock):
+    # A wakeup is not a grant. Never accept this event in native mode.
+    trust_require(cfg["mode"]=="shadow","trust-refresh-mode")
+    trust_require(env.get("GITHUB_RUN_ATTEMPT")=="1","trust-refresh-replay")
+    control=cfg["authorization"]
+    trust_require(control.get("mode")=="issue-comment" and api.root=="https://api.github.com/repos/"+REPO,
+                  "trust-refresh-issue")
+    issue=event.get("issue")
+    comment=event.get("comment")
+    trust_require(event.get("action")=="created" and isinstance(issue,dict)
+                  and isinstance(comment,dict) and ident(comment.get("id")),
+                  "trust-refresh-event")
+    trust_require(ident(issue.get("number")) and issue["number"]==control["issue_number"]
+                  and ident(issue.get("id")) and issue["id"]==control["issue_id"]
+                  and "pull_request" not in issue,"trust-refresh-issue")
+    cid=comment["id"]
+    try:
+        grants.issue_identity(api,control,api.root)
+        live=api.get("/issues/comments/"+str(cid))
+        evidence=refresh_comment(live,cfg,cid,clock())
+        # The webhook selects the exact created command. Native fields, not
+        # optional event decoration, determine actor/transport authorization.
+        trust_require(comment.get("body")==evidence[3]
+                      and comment.get("created_at")==evidence[4]
+                      and comment.get("updated_at")==evidence[5],
+                      "trust-refresh-event")
+        sender=event["sender"]
+        user=comment.get("user")
+        trust_require(isinstance(user,dict) and ident(user.get("id"))
+                      and user["id"]==evidence[6] and user.get("type")==evidence[7]
+                      and user.get("login")==evidence[8]
+                      and sender.get("id")==evidence[6] and sender.get("login")==evidence[8],
+                      "trust-refresh-actor")
+        if "performed_via_github_app" in comment:
+            app=comment["performed_via_github_app"]
+            trust_require((app is None and evidence[10] is None)
+                          or (isinstance(app,dict) and ident(app.get("id")) and app["id"]==evidence[10]),
+                          "trust-refresh-transport")
+        again=refresh_comment(api.get("/issues/comments/"+str(cid)),cfg,cid,clock())
+        trust_require(again==evidence,"trust-refresh-comment")
+        grants.issue_identity(api,control,api.root)
+    except TrustStop:
+        raise
+    except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError):
+        raise TrustStop("trust-refresh-readback") from None
+    trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
+                  "trust-live-main")
+    return cid
+
+def trusted(api,cfg,env,event,*,clock=utc):
     trust_require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
                   and env.get("GITHUB_WORKFLOW_REF")==REPO+"/.github/workflows/"+cfg["caller"]+"@refs/heads/main"
                   and isinstance(env.get("GITHUB_SHA"),str)
@@ -683,7 +779,7 @@ def trusted(api,cfg,env,event):
     trust_require(api.get("/git/ref/heads/main")["object"]["sha"]==env["GITHUB_SHA"],
                   "trust-live-main")
     kind=env.get("GITHUB_EVENT_NAME")
-    trust_require(kind in ("schedule","workflow_dispatch","workflow_run"),"trust-trigger")
+    trust_require(kind in ("schedule","workflow_dispatch","workflow_run","issue_comment"),"trust-trigger")
     trust_require(isinstance(event,dict),"trust-payload")
     if kind=="schedule":
         scheduled_trust(api,cfg,env,event)
@@ -697,6 +793,8 @@ def trusted(api,cfg,env,event):
                   and repo.get("default_branch")==TARGET,"trust-webhook-repository")
     trust_require(isinstance(sender,dict) and ident(sender.get("id"))
                   and sender.get("login")==env.get("GITHUB_ACTOR"),"trust-webhook-sender")
+    if kind=="issue_comment":
+        return refresh_trust(api,cfg,env,event,clock)
     if kind=="workflow_run":
         run=event.get("workflow_run",{})
         trust_require(isinstance(run,dict) and event.get("action")=="completed"

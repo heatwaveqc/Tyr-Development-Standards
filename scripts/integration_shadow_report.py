@@ -173,7 +173,7 @@ def summary_probe(rows, label, operation):
         return result
     except ProbeHold as exc:
         code=str(exc)
-        if not re.fullmatch(r"(?:baseline-config|repository|branch|effective-rules|ruleset-detail)-(?:http-[0-9]{1,3}|validation-hold)|job-log-(?:timeout|transport-failed|size-limit)|trust-(?:context|live-main|trigger|payload|webhook-repository|webhook-sender|ci-completion|schedule-(?:context|repository|workflow|run|actor|payload|readback))",code):
+        if not re.fullmatch(r"(?:baseline-config|repository|branch|effective-rules|ruleset-detail)-(?:http-[0-9]{1,3}|validation-hold)|job-log-(?:timeout|transport-failed|size-limit)|trust-(?:context|live-main|trigger|payload|webhook-repository|webhook-sender|ci-completion|schedule-(?:context|repository|workflow|run|actor|payload|readback)|refresh-(?:mode|event|replay|issue|comment|actor|transport|command|lease|readback))",code):
             code="diagnostic-hold"
         rows.append((label,"HOLD: "+code))
         return None
@@ -297,7 +297,9 @@ def main():
     rows=[]
     def trust():
         try:
-            clean.trusted(api,cfg,os.environ,event)
+            refresh_id=clean.trusted(api,cfg,os.environ,event)
+            if refresh_id is not None:
+                print("Tyr Shadow refresh: authenticated comment "+str(refresh_id)+"; read-only observation")
         except clean.TrustStop as exc:
             raise ProbeHold(str(exc)) from None
         return True
@@ -315,6 +317,9 @@ def main():
         ordinary.log_proof(read_log(HISTORICAL_JOB),HISTORICAL)
         return True
     def observe():
+        if os.environ["GITHUB_EVENT_NAME"]=="issue_comment":
+            # A queued request may expire or main may move during startup probes.
+            trust()
         return clean.run_once(api,policy,cfg,read_log,qa=qa,
                               run_id=int(os.environ["GITHUB_RUN_ID"]),
                               run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
