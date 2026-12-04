@@ -23,7 +23,7 @@ class ShadowInstallationTests(unittest.TestCase):
         policy=json.loads((ROOT/".github/integration-policy.json").read_text())
         caller=(ROOT/".github/workflows/native-clean.yml").read_text()
         self.assertEqual(cfg["mode"],"native")
-        self.assertIs(cfg["allow_clean_advance"],True)
+        self.assertIs(cfg["allow_clean_advance"],False)
         self.assertEqual(cfg["mode"],"native")
         self.assertNotIn("allow_merge_commit",cfg["baseline"])
         self.assertNotIn("merge_setting_receipt",cfg["baseline"])
