@@ -174,6 +174,44 @@ class OrdinaryReceiptTests(unittest.TestCase):
         with self.assertRaises(m.ReceiptStop):
             observe()
 
+    def failure(self):
+        return m.observe_failure(self.api,self.row,workflow_blob=self.blob,read_log=lambda _:self.log)
+    def set_failure(self):
+        self.run["conclusion"]=self.job["conclusion"]=self.check["conclusion"]="failure"
+        self.job["steps"][4]["conclusion"]="failure"
+        for step in self.job["steps"][5:]:
+            step["conclusion"]="skipped"
+    def test_exact_negative_evidence_is_not_positive_receipt(self):
+        self.set_failure()
+        failure=self.failure()
+        self.assertEqual(failure["kind"],"ordinary-pr-failure")
+        self.assertEqual(failure["candidate"],self.candidate)
+        self.blocked()
+        with self.assertRaises(m.ReceiptStop):
+            m.validate_receipt(failure,{"repository":m.REPO,"target":"main"})
+    def test_negative_evidence_rejects_wrong_checkout_check_or_step(self):
+        self.set_failure()
+        for obj,key,value in ((self.job["steps"][1],"conclusion","failure"),
+                              (self.job["steps"][4],"conclusion","skipped"),
+                              (self.check,"conclusion","success"),
+                              (self.check,"app",{"id":999}),
+                              (self.run,"conclusion","cancelled")):
+            old=obj[key]
+            obj[key]=value
+            with self.assertRaises(m.ReceiptStop):
+                self.failure()
+            obj[key]=old
+        self.log=self.log.replace(self.tree.encode(),b"f"*40)
+        with self.assertRaises(m.ReceiptStop):
+            self.failure()
+    def test_negative_evidence_rejects_newer_run(self):
+        self.set_failure()
+        self.runs["workflow_runs"].append(dict(self.run,id=21,conclusion="success"))
+        self.runs["total_count"]=2
+        self.responses["/actions/runs/21"]=self.runs["workflow_runs"][-1]
+        with self.assertRaises(m.ReceiptStop):
+            self.failure()
+
     def test_reducer_receipt_binding_and_legacy_contract(self):
         receipt=self.observe()
         snap={"repository":m.REPO,"target":"main","pr":7,"head":self.head,

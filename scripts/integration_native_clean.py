@@ -238,7 +238,7 @@ def baseline_changes(api,head,base):
         result.update(paths(detail["files"]))
     return sorted(result),ancestor
 
-def eligible(api,row,policy,cfg,handoff_check=None):
+def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False):
     existing.validate_paths(row,cfg["allowed_paths"])
     pr=(existing.live_candidate(api,row,policy,handoff_check) if handoff_check is not None
         else existing.live_candidate(api,row,policy))
@@ -266,7 +266,9 @@ def eligible(api,row,policy,cfg,handoff_check=None):
     # Initial pilot does not rewrite/advance the reviewed head. An explicit
     # mechanical refresh grant and native reconciliation are a later slice.
     require(ancestor==row["candidate"]["base"],"clean baseline advance requires refresh/review")
-    require(pr.get("mergeable_state") == "clean",
+    require(pr.get("mergeable_state") == "clean" or
+            (negative_observation and cfg["mode"]=="shadow" and
+             pr.get("mergeable_state") in ("blocked","unstable")),
             "native mergeability requires attention")
     return pr
 
@@ -274,9 +276,20 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
     result={"pr":row["pr"],"state":"blocked"}
     try:
         require(row.get("candidate") and row.get("handoff"),"missing current candidate/handoff")
-        pr=eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg)
+        if cfg["mode"]=="shadow":
+            pr=eligible(api,row,policy,cfg,handoff_check,negative_observation=True)
+        else:
+            pr=eligible(api,row,policy,cfg,handoff_check) if handoff_check else eligible(api,row,policy,cfg)
         snapshot=existing.binding(REPO,row,existing.digest({"integration":policy,"executor":cfg}))
         result["snapshot"]=snapshot
+        if cfg["mode"]=="shadow" and pr.get("mergeable_state") in ("blocked","unstable"):
+            # Read-only diagnostic, never a merge candidate. Do not require a
+            # merge grant merely to explain a verified negative check.
+            baseline(api,cfg)
+            ordinary.observe_failure(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log)
+            result["reason"]="required CI failed (verified exact candidate)"
+            return result
+        require(pr.get("mergeable_state")=="clean","native mergeability requires attention")
         expected=grant_binding if grant_binding is not None else snapshot
         auth=existing.authorization(api,pr,expected,cfg,clock())
         protection=baseline(api,cfg)
@@ -384,6 +397,40 @@ def append(writer,api,cfg,event):
     live=api.get("/issues/comments/"+str(comment["id"]))
     require(parse_event(live,cfg,api)==event,"attempt record not durably observed")
 
+def missing_candidate_decision(api,row):
+    """Advisory only: no exact candidate means no grant, receipt or merge."""
+    if (row.get("target")!=TARGET or row.get("draft") is not False
+            or queue.READY not in row.get("labels",[]) or not row.get("handoff")
+            or row.get("candidate")):
+        return None
+    n=row.get("pr")
+    if not ident(n):
+        return None
+    pr=api.get("/pulls/"+str(n))
+    if ((pr.get("head",{}).get("repo") or {}).get("full_name")!=REPO
+            or (pr.get("base",{}).get("repo") or {}).get("full_name")!=REPO
+            or pr.get("base",{}).get("ref")!=TARGET):
+        return None
+    result={"pr":n,"state":"blocked","reason":"no verified current prospective merge"}
+    if (pr.get("number")!=n or pr.get("state")!="open" or pr.get("draft") is not False
+            or pr.get("head",{}).get("sha")!=row.get("head")
+            or queue.READY not in {label["name"] for label in pr.get("labels",[])}
+            or not queue.handoff_matches(pr,row["handoff"])):
+        result["reason"]="PR changed during inventory; no exact candidate"
+        return result
+    current=api.get("/git/ref/heads/main")["object"]["sha"]
+    base=pr["base"].get("sha")
+    if not all(isinstance(x,str) and re.fullmatch(r"[0-9a-f]{40}",x)
+               for x in (current,base,row.get("base_sha"))):
+        return result
+    if current!=row["base_sha"]:
+        result["reason"]="target moved during inventory; no exact candidate"
+    elif base!=current:
+        result["reason"]="base snapshot stale; no verified current prospective merge"
+    elif pr.get("mergeable") is not True:
+        result["reason"]="mergeability false or pending; no exact candidate"
+    return result
+
 def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=None,clock=utc):
     """One transaction per invocation. Native caller must serialize target.
 
@@ -422,7 +469,13 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
     inventory=queue.inventory(api,[TARGET])
     outcomes=[]
     for row in inventory["rows"]:
-        if row["target"]!=TARGET or not row.get("candidate"):
+        if row["target"]!=TARGET:
+            continue
+        if not row.get("candidate"):
+            if not enabled:
+                diagnostic=missing_candidate_decision(api,row)
+                if diagnostic is not None:
+                    outcomes.append(diagnostic)
             continue
         result=evaluate(api,row,policy,cfg,read_log,clock)
         outcomes.append(result)

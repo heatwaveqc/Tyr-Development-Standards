@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Exact authenticated grant deletion, separate from merge/Shadow authority."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from datetime import datetime, timedelta, timezone
+from urllib.error import HTTPError
+from urllib.request import Request, HTTPRedirectHandler, build_opener
+
+import integration_control_grant as grants
+import integration_native_result as native
+import integration_queue as queue
+
+REPO="heatwaveqc/Tyr-Development-Standards"
+ROOT="https://api.github.com/repos/"+REPO
+ISSUE=48
+ISSUE_ID=6771650296
+CALLER="grant-revocation.yml"
+MARKER="tyr-integration-revoke:v1 "
+ATTEMPT="tyr-integration-revoke-attempt:v1 "
+LEASE=timedelta(hours=2)
+BOT_ID=41898282
+BOT_APP_IDS=(None,15368)
+HASH=re.compile(r"[0-9a-f]{64}")
+SHA=re.compile(r"[0-9a-f]{40}")
+REQUEST_FIELDS={"intent","repository","issue_number","issue_id","grant_id","grant_digest","expires"}
+ATTEMPT_FIELDS={"request_id","request_digest","grant_id","grant_digest","requester_id","repository","issue_id"}
+
+def require(ok,reason):
+    if not ok:
+        raise ValueError(reason)
+
+def ident(n):
+    return type(n) is int and 0<n<2**63
+
+def digest(body):
+    require(isinstance(body,str),"body missing")
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+def hash_value(value):
+    return isinstance(value,str) and HASH.fullmatch(value) is not None
+
+def utc():
+    return datetime.now(timezone.utc)
+
+def parse(body,marker,fields,limit):
+    require(isinstance(body,str) and len(body)<=limit and body.startswith(marker),"not a bounded command")
+    data=json.loads(body[len(marker):],object_pairs_hook=grants.unique,
+                    parse_constant=lambda _:require(False,"invalid JSON constant"))
+    require(isinstance(data,dict) and set(data)==fields,"invalid command fields")
+    return data
+
+def config(raw):
+    require(raw.get("repository")==REPO and raw.get("target")=="main","invalid repository config")
+    c=grants.validate_config(raw["authorization"])
+    ids=raw["integrator_ids"]
+    require(c["mode"]=="issue-comment" and c["issue_number"]==ISSUE and c["issue_id"]==ISSUE_ID
+            and isinstance(ids,list) and 0<len(ids)<=50 and all(ident(i) for i in ids)
+            and len(set(ids))==len(ids),"invalid revocation authority")
+    return c,ids
+
+def location(row):
+    cid=row.get("id")
+    require(ident(cid) and row.get("issue_url")==ROOT+"/issues/"+str(ISSUE)
+            and row.get("url")==ROOT+"/issues/comments/"+str(cid),"comment source mismatch")
+    require(row.get("created_at")==row.get("updated_at"),"edited comment")
+    return grants.stamp(row.get("created_at"))
+
+def app_id(row):
+    require("performed_via_github_app" in row,"transport missing")
+    app=row["performed_via_github_app"]
+    require(app is None or isinstance(app,dict) and ident(app.get("id")),"invalid transport")
+    return None if app is None else app["id"]
+
+def request(row,cfg,ids,now):
+    issued=location(row)
+    user=row.get("user") or {}
+    require(ident(user.get("id")) and user["id"] in ids and user.get("type")=="User"
+            and row.get("author_association") in grants.ASSOCIATIONS
+            and app_id(row) in cfg["allowed_app_ids"],"unauthorized requester")
+    data=parse(row.get("body"),MARKER,REQUEST_FIELDS,2000)
+    require(data["intent"]=="revoke" and data["repository"]==REPO
+            and type(data["issue_number"]) is int and data["issue_number"]==ISSUE
+            and type(data["issue_id"]) is int and data["issue_id"]==ISSUE_ID
+            and ident(data["grant_id"]) and data["grant_id"]<row["id"]
+            and hash_value(data["grant_digest"]),"invalid revocation target")
+    expiry=grants.stamp(data["expires"])
+    require(issued<=now<expiry<=issued+LEASE,"expired or invalid revocation request")
+    return {"request_id":row["id"],"request_digest":digest(row["body"]),
+            "grant_id":data["grant_id"],"grant_digest":data["grant_digest"],
+            "requester_id":user["id"],"repository":REPO,"issue_id":ISSUE_ID}
+
+def target(row,attempt,cfg,ids,now):
+    require(row.get("id")==attempt["grant_id"] and digest(row.get("body"))==attempt["grant_digest"],
+            "target grant digest mismatch")
+    data=parse(row["body"],grants.MARKER,{"intent","binding","expires","review"},grants.MAX_COMMAND)
+    binding=data["binding"]
+    require(isinstance(binding,dict),"grant binding missing")
+    native.check_snapshot({k:v for k,v in binding.items() if k!="advance"},REPO,"main")
+    if "advance" in binding:
+        a=binding["advance"]
+        require(isinstance(a,dict) and set(a)=={"mode","branch","delta","max_advances"}
+                and a["mode"]=="one-clean-target-advance" and type(a["max_advances"]) is int
+                and a["max_advances"]==1 and isinstance(a["branch"],str)
+                and re.fullmatch(r"(?:feature|fix)/[A-Za-z0-9][A-Za-z0-9._/-]{0,149}",a["branch"])
+                and hash_value(a["delta"]),"invalid advancement grant")
+    # Existing native control verifier authenticates original grant's scope,
+    # author, transport, unedited body, review, and unexpired lease.
+    return grants.comment_grant(row,binding,cfg,ids,now,ROOT)
+
+def checkpoint_data(row):
+    user=row.get("user") or {}
+    if user.get("id")!=BOT_ID:
+        return None
+    if not isinstance(row.get("body"),str) or not row["body"].startswith(ATTEMPT):
+        return None
+    location(row)
+    require(user.get("login")=="github-actions[bot]" and user.get("type")=="Bot"
+            and app_id(row) in BOT_APP_IDS,"untrusted revocation checkpoint")
+    value=parse(row["body"],ATTEMPT,ATTEMPT_FIELDS,2000)
+    require(value["repository"]==REPO and type(value["issue_id"]) is int and value["issue_id"]==ISSUE_ID
+            and all(ident(value[k]) for k in ("request_id","grant_id","requester_id"))
+            and value["grant_id"]<value["request_id"]<row["id"]
+            and all(hash_value(value[k]) for k in ("request_digest","grant_digest")),
+            "invalid revocation checkpoint")
+    return value
+
+def inventory(api,cfg):
+    require(api.root==ROOT,"repository mismatch")
+    count=grants.issue_identity(api,cfg,ROOT)
+    rows=list(api.pages("/issues/"+str(ISSUE)+"/comments"))
+    require(len(rows)==count and len(rows)<=grants.MAX_COMMENTS
+            and all(isinstance(c,dict) and ident(c.get("id")) for c in rows)
+            and len({c["id"] for c in rows})==len(rows)
+            and grants.issue_identity(api,cfg,ROOT)==count,"unstable issue inventory")
+    return {c["id"]:c for c in rows}
+
+def direct(api,cid):
+    require(ident(cid),"invalid comment ID")
+    return api.get("/issues/comments/"+str(cid))
+
+def absent(api,cfg,cid):
+    try:
+        direct(api,cid)
+    except HTTPError as exc:
+        if exc.code!=404:
+            raise
+    else:
+        return False
+    return cid not in inventory(api,cfg)
+
+def result(state,attempt=None):
+    out={"state":state}
+    if attempt is not None:
+        out.update(attempt)
+    return out
+
+def run_once(api,writer,raw,trust,*,clock=utc,request_id=None):
+    cfg,ids=config(raw)
+    trust()
+    rows=inventory(api,cfg)
+    attempts={}
+    for row in rows.values():
+        a=checkpoint_data(row)
+        if a is not None:
+            require(a["grant_id"] not in attempts,"duplicate revocation checkpoint")
+            attempts[a["grant_id"]]=a
+    last={"state":"idle"}
+    for rid,row in sorted(rows.items()):
+        if request_id is not None and rid!=request_id:
+            continue
+        if not isinstance(row.get("body"),str) or not row["body"].startswith(MARKER):
+            continue
+        try:
+            a=request(row,cfg,ids,clock())
+        except (ValueError,TypeError,KeyError,AttributeError):
+            last={"state":"invalid-or-expired-request","request_id":rid}
+            continue
+        cid=a["grant_id"]
+        if cid not in rows:
+            last=result("absent-confirmed" if absent(api,cfg,cid) else "hold-absence-unknown",a)
+            continue
+        if cid in attempts:
+            # Even a fresh request cannot blindly retry a prior ambiguous
+            # deletion. Integrator must reconcile native state manually.
+            last=result("hold-prior-attempt",a)
+            continue
+        grant=rows[cid]
+        try:
+            target(grant,a,cfg,ids,clock())
+        except (ValueError,TypeError,KeyError,AttributeError):
+            last=result("hold-invalid-target",a)
+            continue
+        # Before durable attempt, verify both exact native comments, complete
+        # inventory and current trusted main. No mutation on mismatch.
+        trust()
+        require(inventory(api,cfg)==rows and direct(api,rid)==row
+                and direct(api,cid)==grant and request(row,cfg,ids,clock())==a,
+                "revocation inputs changed")
+        target(grant,a,cfg,ids,clock())
+        # A lost/invalid checkpoint response never permits DELETE in this run.
+        # A persisted checkpoint blocks subsequent attempts on the same grant.
+        try:
+            receipt=writer.checkpoint(a)
+            require(checkpoint_data(receipt)==a and direct(api,receipt["id"])==receipt,
+                    "checkpoint readback mismatch")
+            current=inventory(api,cfg)
+            require(set(current)==set(rows)|{receipt["id"]} and current[receipt["id"]]==receipt
+                    and all(current[k]==v for k,v in rows.items()),"checkpoint inventory changed")
+            trust()
+            live_req=direct(api,rid)
+            live_grant=direct(api,cid)
+            require(live_req==row and live_grant==grant and request(live_req,cfg,ids,clock())==a,
+                    "request or target changed after checkpoint")
+            target(live_grant,a,cfg,ids,clock())
+        except (ValueError,TypeError,KeyError,AttributeError,OSError,RuntimeError):
+            return result("hold-checkpoint-or-input-uncertain",a)
+        # Native API has no conditional-body DELETE guarantee. The exact
+        # native target ID and immediate recheck are the bounded guard.
+        try:
+            writer.delete_grant(cid)
+        except (ValueError,OSError,RuntimeError):
+            try:
+                if absent(api,cfg,cid):
+                    return result("absent-confirmed-after-uncertain-delete",a)
+            except (ValueError,KeyError,TypeError,OSError,RuntimeError):
+                pass
+            return result("hold-delete-uncertain",a)
+        try:
+            return result("revoked" if absent(api,cfg,cid) else "hold-delete-readback",a)
+        except (ValueError,KeyError,TypeError,OSError,RuntimeError):
+            return result("hold-delete-readback",a)
+    return last
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+class API(queue.API):
+    def __init__(self,token):
+        super().__init__(REPO,token)
+        self.opener=build_opener(NoRedirect())
+    def exchange(self,path,method="GET",payload=None,want=200):
+        # Only these exact repository-local native routes exist.
+        require((method=="GET" and (path in ("/issues/48","/git/ref/heads/main")
+                    or re.fullmatch(r"/issues/comments/[1-9][0-9]*",path)
+                    or re.fullmatch(r"/issues/48/comments\?per_page=100&page=[1-9][0-9]*",path)))
+                or (method=="POST" and path=="/issues/48/comments")
+                or (method=="DELETE" and re.fullmatch(r"/issues/comments/[1-9][0-9]*",path)),
+                "unapproved native route")
+        data=None if payload is None else json.dumps(payload).encode("utf-8")
+        headers=dict(self.headers,**{"Content-Type":"application/json"})
+        with self.opener.open(Request(ROOT+path,data=data,headers=headers,method=method),timeout=30) as resp:
+            require(resp.status==want,"unexpected native status")
+            raw=resp.read(4*1024*1024+1)
+            require(len(raw)<=4*1024*1024,"native response exceeds bound")
+            return json.loads(raw) if raw else None
+    def get(self,path):
+        return self.exchange(path)
+    def checkpoint(self,a):
+        require(set(a)==ATTEMPT_FIELDS,"invalid checkpoint")
+        return self.exchange("/issues/48/comments","POST",
+                             {"body":ATTEMPT+grants.canonical(a)},201)
+    def delete_grant(self,cid):
+        require(ident(cid),"invalid grant ID")
+        return self.exchange("/issues/comments/"+str(cid),"DELETE",want=204)
+
+def trusted(api,env):
+    sha=env.get("GITHUB_SHA")
+    require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main"
+            and env.get("GITHUB_WORKFLOW_REF")==REPO+"/.github/workflows/"+CALLER+"@refs/heads/main"
+            and env.get("GITHUB_EVENT_NAME") in ("issue_comment","schedule","workflow_dispatch")
+            and isinstance(sha,str) and SHA.fullmatch(sha)
+            and api.get("/git/ref/heads/main")["object"]["sha"]==sha,"untrusted default branch caller")
+
+def rev(root):
+    return subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True,timeout=15).strip()
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--local",required=True,type=Path)
+    p.add_argument("--tooling-sha",required=True)
+    args=p.parse_args()
+    local=args.local.resolve()
+    tooling=Path(__file__).resolve().parents[1]
+    require(SHA.fullmatch(args.tooling_sha) and rev(tooling)==args.tooling_sha
+            and rev(local)==os.environ["GITHUB_SHA"],"untrusted checkout")
+    path=".github/native-clean.json"
+    raw=(local/path).read_bytes()
+    require(raw==subprocess.check_output(["git","-C",str(local),"show",os.environ["GITHUB_SHA"]+":"+path],
+                                        timeout=15),"uncommitted control config")
+    api=API(os.environ["GITHUB_TOKEN"])
+    event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    rid=None
+    if os.environ["GITHUB_EVENT_NAME"]=="issue_comment":
+        require(event.get("action")=="created" and event.get("issue",{}).get("number")==ISSUE
+                and event["issue"].get("id")==ISSUE_ID and "pull_request" not in event["issue"]
+                and event.get("repository",{}).get("full_name")==REPO,
+                "wrong comment event")
+        rid=event.get("comment",{}).get("id")
+        require(ident(rid),"invalid event comment ID")
+    # Payload selects a request only; actual authority is read from native API.
+    out=run_once(api,api,json.loads(raw),lambda:trusted(api,os.environ),request_id=rid)
+    line="Tyr grant revocation: "+grants.canonical(out)
+    print(line)
+    with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:
+        f.write(line+"\n")
+    return 1 if out["state"].startswith("hold") else 0
+
+if __name__=="__main__":
+    try:
+        raise SystemExit(main())
+    except (ValueError,KeyError,TypeError,AttributeError,OSError,RuntimeError,subprocess.SubprocessError):
+        # Never echo raw comment content, credentials or HTTP response bodies.
+        print("Tyr grant revocation: HOLD (native evidence unavailable)")
+        raise SystemExit(1)

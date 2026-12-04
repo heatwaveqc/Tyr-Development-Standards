@@ -31,6 +31,7 @@ class ShadowInstallationTests(unittest.TestCase):
         self.assertIn('clean.config_from_mirror(cfg,policy,mirror_path.read_text(encoding="utf-8"))',
                       Path(shadow.__file__).read_text())
         self.assertEqual(cfg["allowed_paths"],["docs/integration-shadow-pilot.md"])
+        self.assertEqual(cfg["allowed_paths"],policy["ordinary_policy"]["main"]["paths"])
         self.assertEqual(cfg["ledger"]["issue_number"],policy["ledger_issue"])
         self.assertIn("ref: '"+cfg["tooling_sha"]+"'",caller)
         self.assertEqual(cfg["candidate_workflow_blob"],
@@ -161,3 +162,13 @@ class ShadowInstallationTests(unittest.TestCase):
         self.assertIsNone(second["snapshot"])
         self.assertEqual(second["head"],"invalid snapshot")
         self.assertNotIn("<secret>",lines[1])
+
+    def test_missing_candidate_decision_is_visible_but_not_a_binding(self):
+        row={"pr":75,"state":"blocked","reason":"base snapshot stale; no verified current prospective merge"}
+        result={"state":"shadow","results":[row]}
+        projected=shadow.decisions(result)
+        self.assertEqual(projected,[{"pr":75,"head":"unverified","decision":"blocked",
+                                    "reason":row["reason"],"snapshot":None}])
+        self.assertIn("base snapshot stale",shadow.report([],result))
+        self.assertNotIn("No exact ready candidate",shadow.report([],result))
+        self.assertIn('"snapshot":null',shadow.decision_lines(result)[0])

@@ -196,6 +196,46 @@ class BaselineTests(unittest.TestCase):
         with patch.object(m.existing,"live_candidate",return_value=pr),self.assertRaisesRegex(ValueError,"overlapping queued"):
             m.eligible(self.api,ROW,POLICY,self.cfg)
 
+class NegativeObservationTests(unittest.TestCase):
+    def test_native_blocked_is_never_eligible(self):
+        api=API()
+        cfg=configuration("native")
+        api.responses={"/pulls?state=open&sort=created&direction=asc":[
+            {"number":9,"head":{"sha":HEAD},"base":{"ref":"main"}}],
+            "/pulls/9/files":[{"filename":"docs/example.md","status":"added"}]}
+        pr={"number":9,"changed_files":1,"mergeable_state":"blocked"}
+        with patch.object(m.existing,"live_candidate",return_value=pr), \
+             patch.object(m,"baseline_changes",return_value=([],BASE)):
+            with self.assertRaisesRegex(ValueError,"native mergeability"):
+                m.eligible(api,ROW,POLICY,cfg,negative_observation=True)
+            cfg["mode"]="shadow"
+            self.assertEqual(m.eligible(api,ROW,POLICY,cfg,negative_observation=True),pr)
+            with self.assertRaisesRegex(ValueError,"native mergeability"):
+                m.eligible(api,ROW,POLICY,cfg)
+    def test_shadow_reports_exact_failed_ci_without_grant_or_positive_receipt(self):
+        with patch.object(m,"eligible",return_value={"mergeable_state":"blocked"}), \
+             patch.object(m,"baseline",return_value="verified"), \
+             patch.object(ordinary,"observe_failure",return_value={"kind":"ordinary-pr-failure"}) as negative, \
+             patch.object(m.existing,"authorization") as auth, \
+             patch.object(ordinary,"observe") as positive:
+            result=m.evaluate(API(),ROW,POLICY,configuration(),lambda _:b"")
+            self.assertEqual(result["state"],"blocked")
+            self.assertEqual(result["reason"],"required CI failed (verified exact candidate)")
+            self.assertEqual(result["snapshot"]["candidate"],CANDIDATE)
+            negative.assert_called_once()
+            auth.assert_not_called()
+            positive.assert_not_called()
+            self.assertNotIn("receipt",result)
+    def test_negative_evidence_unavailable_stays_blocked(self):
+        with patch.object(m,"eligible",return_value={"mergeable_state":"blocked"}), \
+             patch.object(m,"baseline",return_value="verified"), \
+             patch.object(ordinary,"observe_failure",side_effect=ordinary.ReceiptStop("ordinary CI exact checkout log unavailable")), \
+             patch.object(m.existing,"authorization") as auth:
+            result=m.evaluate(API(),ROW,POLICY,configuration(),lambda _:b"")
+            self.assertEqual(result["state"],"blocked")
+            self.assertNotIn("verified exact candidate",result["reason"])
+            auth.assert_not_called()
+
 class Writer:
     def __init__(self,api):
         self.api=api
@@ -249,6 +289,68 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(self.run_once()["state"],"shadow")
         self.assertEqual(self.writer.calls,[])
         self.assertEqual(self.api.responses["/issues/48/comments"],[])
+    def missing_fixture(self):
+        repo={"full_name":m.REPO}
+        handoff={"schema":1,"head":HEAD,"target":"main","writer":"fixture",
+                 "depends_on":[],"acceptance":"#48","scope":"docs"}
+        row={"pr":75,"target":"main","head":HEAD,"base_sha":BASE,"draft":False,
+             "labels":[m.queue.READY],"handoff":handoff}
+        pr={"number":75,"state":"open","draft":False,"labels":[{"name":m.queue.READY}],
+            "head":{"sha":HEAD,"repo":repo},"base":{"sha":"f"*40,"ref":"main","repo":repo},
+            "mergeable":True,"mergeable_state":"behind",
+            "body":"<!-- tyr-integration\n"+json.dumps(handoff)+"\n-->"}
+        self.api.responses["/pulls/75"]=pr
+        self.api.responses["/git/ref/heads/main"]={"object":{"sha":BASE}}
+        return row,pr
+    def test_shadow_reports_ready_stale_candidate_without_authority(self):
+        self.cfg["mode"]="shadow"
+        row,_=self.missing_fixture()
+        with patch.object(m.queue,"inventory",return_value={"rows":[row]}), \
+             patch.object(m,"evaluate") as evaluate, \
+             patch.object(m.existing,"authorization") as auth:
+            result=self.run_once()
+        self.assertEqual(result,{"state":"shadow","results":[{"pr":75,"state":"blocked",
+                         "reason":"base snapshot stale; no verified current prospective merge"}]})
+        evaluate.assert_not_called()
+        auth.assert_not_called()
+        self.assertEqual(self.writer.calls,[])
+        self.assertEqual(self.api.responses["/issues/48/comments"],[])
+    def test_missing_candidate_distinguishes_missing_and_moved(self):
+        row,pr=self.missing_fixture()
+        pr["base"]["sha"]=BASE
+        self.assertEqual(m.missing_candidate_decision(self.api,row)["reason"],
+                         "no verified current prospective merge")
+        pr["mergeable"]=None
+        self.assertEqual(m.missing_candidate_decision(self.api,row)["reason"],
+                         "mergeability false or pending; no exact candidate")
+        self.api.responses["/git/ref/heads/main"]["object"]["sha"]="e"*40
+        self.assertEqual(m.missing_candidate_decision(self.api,row)["reason"],
+                         "target moved during inventory; no exact candidate")
+        pr["head"]["sha"]="e"*40
+        self.assertEqual(m.missing_candidate_decision(self.api,row)["reason"],
+                         "PR changed during inventory; no exact candidate")
+    def test_missing_candidate_excludes_draft_unready_foreign_and_native(self):
+        row,pr=self.missing_fixture()
+        for changed in (dict(row,draft=True),dict(row,labels=[]),dict(row,handoff=None),
+                        dict(row,target="other")):
+            self.assertIsNone(m.missing_candidate_decision(self.api,changed))
+        pr["head"]["repo"]={"full_name":"other/repo"}
+        self.assertIsNone(m.missing_candidate_decision(self.api,row))
+        with patch.object(m.queue,"inventory",return_value={"rows":[row]}), \
+             patch.object(m,"missing_candidate_decision") as diagnostic, \
+             patch.object(m,"evaluate") as evaluate:
+            self.assertEqual(self.run_once(),{"state":"idle","results":[]})
+        diagnostic.assert_not_called()
+        evaluate.assert_not_called()
+        self.assertEqual(self.writer.calls,[])
+    def test_missing_candidate_does_not_hide_other_ready_candidate(self):
+        self.cfg["mode"]="shadow"
+        row,_=self.missing_fixture()
+        with patch.object(m.queue,"inventory",return_value={"rows":[row,ROW]}), \
+             patch.object(m,"evaluate",return_value=copy.deepcopy(PASS)) as evaluate:
+            result=self.run_once()
+        self.assertEqual([r["state"] for r in result["results"]],["blocked","shadow-pass"])
+        evaluate.assert_called_once()
     def test_revocation_before_submission(self):
         with patch.object(m.queue,"inventory",return_value={"rows":[ROW]}), \
              patch.object(m,"evaluate",return_value=copy.deepcopy(PASS)), \
