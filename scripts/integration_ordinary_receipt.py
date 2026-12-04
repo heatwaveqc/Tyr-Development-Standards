@@ -95,7 +95,8 @@ def live(api, row, *, profile=None):
     paths = sorted({f[k] for f in files for k in ("filename","previous_filename") if f.get(k)})
     require(0 < len(files) < 3000 and len(files) == pr["changed_files"]
             and paths == row["paths"] and not row.get("paths_incomplete")
-            and path not in paths, "ordinary CI scope or workflow changed")
+            and not (set(paths)&({".github/workflows/"+g.workflow for g in profile.gates} if profile else {path})),
+            "ordinary CI scope or workflow changed")
     return {"repository": repo, "target": target, "pr": n, "head": row["head"],
             "base": base, "candidate": candidate, "tree": tree, "paths": paths}
 
@@ -230,8 +231,19 @@ def job(api, snap, run, *, conclusion="success",profile=None):
     rid, attempt = run["id"], run["run_attempt"]
     result = api.get(f"/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100")
     jobs = result["jobs"]
-    require(result.get("total_count") == 1 and len(jobs)==1, "ordinary CI job inventory mismatch")
-    j = jobs[0]
+    if profile:
+        expected_jobs=profile.workflow_contexts
+        require(isinstance(jobs,list) and type(result.get("total_count")) is int
+                and result["total_count"]==len(jobs)==len(expected_jobs)
+                and all(isinstance(j,dict) and positive(j.get("id")) and isinstance(j.get("name"),str)
+                        for j in jobs)
+                and len({j["id"] for j in jobs})==len(jobs)
+                and {j["name"] for j in jobs}==expected_jobs,
+                "consumer CI complete required job inventory mismatch")
+        j=next(j for j in jobs if j["name"]==profile.context)
+    else:
+        require(result.get("total_count") == 1 and len(jobs)==1, "ordinary CI job inventory mismatch")
+        j = jobs[0]
     jid = j.get("id")
     require(positive(jid) and j.get("run_id")==rid and j.get("run_attempt")==attempt
             and j.get("head_sha")==snap["head"] and j.get("name")== (profile.context if profile else CONTEXT)
@@ -252,9 +264,10 @@ def job(api, snap, run, *, conclusion="success",profile=None):
         # Consumer gates explicitly enumerate mandatory ordered steps. Never
         # substitute a skipped/pending test or allow dispatch evidence.
         if conclusion=="failure":
+            prefix=1 if profile.identity_format=="checkout-v1" else 2
             require(all(names[name].get("status")=="completed" and names[name].get("conclusion")=="success"
-                        for name in expected[:2]) and any(names[name].get("status")=="completed"
-                        and names[name].get("conclusion")=="failure" for name in expected[2:]),
+                        for name in expected[:prefix]) and any(names[name].get("status")=="completed"
+                        and names[name].get("conclusion")=="failure" for name in expected[prefix:]),
                     "consumer exact failed validation not observed")
         else:
             require(all(s.get("status")=="completed" and s.get("conclusion")=="success" for s in steps),
@@ -308,6 +321,11 @@ def log_proof(raw,snap,*,dispatch=False,profile=None):
     require(isinstance(raw,bytes) and len(raw)<=MAX_LOG and
             checkout_matches(raw,snap["candidate"],snap["base"],snap["head"]),
             "ordinary CI exact checkout log unavailable")
+    if profile and profile.identity_format=="checkout-v1":
+        # Reviewed native auxiliary jobs use actions/checkout with the exact
+        # candidate ref. The checkout parser proves the full immutable commit;
+        # live() independently verifies its ordered parents and tree.
+        return
     identity = f"candidate={snap['candidate']} base={snap['base']} head={snap['head']} tree={snap['tree']}"
     lines=raw.decode("utf-8",errors="replace").splitlines()
     markers=[re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z\s+","",line).strip()
@@ -377,3 +395,66 @@ def observe_failure(api,row,*,workflow_blob,read_log,profile=None):
             "job_id":jid,"check_run_id":cid,"check_suite_id":run["check_suite_id"],
             "workflow_id":wid,"workflow_blob":blob,"context":profile.context if profile else CONTEXT,"app_id":profile.app_id if profile else APP_ID,
             **{k:snap[k] for k in ("head","base","candidate","tree")}}
+
+
+def validate_bundle(bundle,snapshot,*,profile,historical=False):
+    """Validate the complete consumer receipt set, not a single green check.
+
+    Historical authenticated ledger evidence is shape-checked, not reinterpreted
+    against later gate revisions. Only a current bundle can authorize new work.
+    """
+    from integration_native_profile import MAX_GATES
+    require(profile is not None and isinstance(bundle,dict)
+            and set(bundle)=={"kind","receipts"} and bundle["kind"]=="ordinary-pr-set"
+            and isinstance(bundle["receipts"],list) and 1<=len(bundle["receipts"])<=MAX_GATES,
+            "invalid ordinary receipt set")
+    items=bundle["receipts"]
+    profiles=profile.gate_profiles()
+    if not historical:
+        require(len(items)==len(profiles),"incomplete ordinary receipt set")
+    seen=set()
+    job_ids=set()
+    runs={}
+    for i,item in enumerate(items):
+        validate_receipt(item,snapshot,profile=profile if historical else profiles[i],historical=historical)
+        context=item["context"]
+        require(context not in seen and item["job_id"] not in job_ids,"duplicate ordinary receipt")
+        seen.add(context)
+        job_ids.add(item["job_id"])
+        identity=(item["workflow_blob"],item["run_id"],item["run_attempt"],item["check_suite_id"])
+        require(runs.setdefault(item["workflow_id"],identity)==identity,
+                "required jobs from different workflow runs or attempts")
+    return bundle
+
+def observe_bundle(api,row,*,profile,read_log):
+    """Acquire every required context and recheck the whole set before return."""
+    require(profile is not None,"consumer profile required")
+    profiles=profile.gate_profiles()
+    initial=live(api,row,profile=profile)
+    items=[observe(api,row,workflow_blob=p.workflow_blob,read_log=read_log,profile=p)
+           for p in profiles]
+    bundle=validate_bundle({"kind":"ordinary-pr-set","receipts":items},initial,profile=profile)
+    # The singleton observe path already rechecks all its evidence. For a set,
+    # recheck every run/check together after the final log fetch. No job may
+    # silently move to a newer attempt while another job is being inspected.
+    if len(profiles)>1:
+        for p,item in zip(profiles,items):
+            wid=workflow(api,initial,p.workflow_blob,profile=p)
+            run=latest_run(api,initial,wid,profile=p)
+            jid=job(api,initial,run,profile=p)
+            require(wid==item["workflow_id"] and run["id"]==item["run_id"]
+                    and run["run_attempt"]==item["run_attempt"]
+                    and run["check_suite_id"]==item["check_suite_id"]
+                    and jid==item["job_id"] and check(api,initial,run,jid,profile=p)==item["check_run_id"],
+                    "ordinary receipt set changed during observation")
+        require(live(api,row,profile=profile)==initial,"ordinary receipt set candidate moved")
+    return bundle
+
+def observe_bundle_failure(api,row,*,profile,read_log):
+    """Report exact failed validation only if a required context proves it."""
+    for p in profile.gate_profiles():
+        try:
+            return observe_failure(api,row,workflow_blob=p.workflow_blob,read_log=read_log,profile=p)
+        except ReceiptStop:
+            continue
+    raise ReceiptStop("no exact failed required CI observed")
