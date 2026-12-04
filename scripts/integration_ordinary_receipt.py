@@ -116,6 +116,71 @@ def run_inventory(api,snap,wid,*,allow_dispatch=False):
     require(len({r["id"] for r in rows})==len(rows),"ambiguous native CI inventory")
     return rows
 
+def approval_placeholder(api,snap,wid,runs):
+    """Prove one never-started native bot PR run, NOT successful CI.
+
+    The only alternative to an empty inventory eligible for the existing
+    exact read-only dispatch. Never approve a run, skip tests, or treat this
+    as a receipt. Unknown, human, retried or partially executed runs hold.
+    """
+    require(api.root=="https://api.github.com/repos/"+REPO and len(runs)==1,
+            "approval placeholder inventory ambiguous")
+    item=runs[0]
+    rid=item.get("id")
+    require(positive(rid),"invalid approval placeholder identity")
+    run=api.get("/actions/runs/"+str(rid))
+    fields=("id","workflow_id","path","event","head_sha","head_branch",
+            "status","conclusion","run_attempt","check_suite_id",
+            "actor","triggering_actor","pull_requests","head_commit")
+    require(all(k in run and k in item and run[k]==item[k] for k in fields)
+            and run["id"]==rid and run["workflow_id"]==wid and run["path"]==PATH
+            and run["event"]=="pull_request" and run["head_sha"]==snap["head"]
+            and run["head_branch"]==snap["branch"] and run["status"]=="completed"
+            and run["conclusion"]=="action_required"
+            and type(run["run_attempt"]) is int and run["run_attempt"]==1
+            and positive(run["check_suite_id"]),
+            "approval placeholder run mismatch")
+    for k in ("actor","triggering_actor"):
+        actor=run[k]
+        require(isinstance(actor,dict) and actor.get("id")==41898282
+                and actor.get("login")=="github-actions[bot]" and actor.get("type")=="Bot",
+                "approval placeholder is not native Actions bot")
+    repo=api.get("")
+    require(repo.get("full_name")==REPO and positive(repo.get("id"))
+            and repo.get("default_branch")=="main","approval placeholder repository mismatch")
+    for source in (item,run):
+        require(all(isinstance(source.get(k),dict) and source[k].get("full_name")==REPO
+                    and source[k].get("id")==repo["id"] for k in ("repository","head_repository")),
+                "approval placeholder repository mismatch")
+    pr=api.get("/pulls/"+str(snap["pr"]))
+    require(positive(pr.get("id")) and pr.get("number")==snap["pr"]
+            and pr.get("state")=="open" and pr.get("draft") is False
+            and pr.get("mergeable") is True and pr.get("merge_commit_sha")==snap["candidate"]
+            and pr["head"]["sha"]==snap["head"] and pr["head"]["ref"]==snap["branch"]
+            and pr["base"]["sha"]==snap["base"] and pr["base"]["ref"]=="main"
+            and all((pr[k].get("repo") or {}).get("id")==repo["id"]
+                    and (pr[k].get("repo") or {}).get("full_name")==REPO for k in ("head","base")),
+            "approval placeholder current PR mismatch")
+    prs=run["pull_requests"]
+    require(isinstance(prs,list) and len(prs)==1 and prs[0].get("id")==pr["id"]
+            and prs[0].get("number")==snap["pr"]
+            and all(prs[0][k]["sha"]==snap[k] and prs[0][k]["ref"]==pr[k]["ref"]
+                    and prs[0][k]["repo"]["id"]==repo["id"] for k in ("head","base")),
+            "approval placeholder PR binding mismatch")
+    commit=run["head_commit"]
+    require(isinstance(commit,dict) and commit.get("id")==snap["head"]
+            and commit.get("tree_id")==snap["tree"],
+            "approval placeholder derived tree mismatch")
+    for path,key in ((f"/actions/runs/{rid}/attempts/1/jobs?per_page=100","jobs"),
+                     (f"/actions/runs/{rid}/jobs?per_page=100","jobs"),
+                     ("/commits/"+snap["head"]+"/check-runs?filter=all&per_page=100","check_runs"),
+                     ("/commits/"+snap["candidate"]+"/check-runs?filter=all&per_page=100","check_runs")):
+        data=api.get(path)
+        require(type(data.get("total_count")) is int and data["total_count"]==0
+                and data.get(key)==[],"approval placeholder has jobs or checks")
+    return {"run_id":rid,"check_suite_id":run["check_suite_id"],
+            "head":snap["head"],"base":snap["base"],"candidate":snap["candidate"],"tree":snap["tree"]}
+
 def latest_run(api,snap,wid,*,allow_dispatch=False,conclusion="success"):
     require(conclusion in ("success","failure"),"invalid CI observation conclusion")
     rows=run_inventory(api,snap,wid,allow_dispatch=allow_dispatch)

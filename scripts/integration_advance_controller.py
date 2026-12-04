@@ -372,27 +372,59 @@ def cycle(api,policy,cfg,clean,read_log,*,qa,run_id,run_attempt,writer,trust,clo
     verify_merge_link(record,snapshot,a)
     snap=dict(snapshot,paths=row["paths"],branch=row["branch"])
     wid=ordinary.workflow(api,snap,cfg["candidate_workflow_blob"])
-    runs=ordinary.run_inventory(api,snap,wid,allow_dispatch=True)
-    if not runs:
-        if not enabled or record["ci"] is not None:
-            return {"state":"awaiting-fresh-ci","retry_allowed":False}
-        trust()
+    def dispatch_evidence():
+        # Recheck the actual current candidate, immutable gate and complete
+        # PR/dispatch inventory. Only an empty inventory or the exact
+        # single never-started bot placeholder permits dispatch.
         require(derived_row(api,policy,cfg,clean,record)==row and
-                check_authority(api,binding,cfg,clock)==a,"advance changed before CI")
-        append(clean,writer,api,cfg,{"kind":"advance-ci","key":key,"snapshot":snapshot,
-                                    "run_id":run_id,"run_attempt":run_attempt})
+                check_authority(api,binding,cfg,clock)==a and
+                ordinary.workflow(api,snap,cfg["candidate_workflow_blob"])==wid,
+                "advance changed before CI")
+        current=ordinary.run_inventory(api,snap,wid,allow_dispatch=True)
+        if not current:
+            return {"kind":"empty"}
+        evidence=ordinary.approval_placeholder(api,snap,wid,current)
+        require(ordinary.run_inventory(api,snap,wid,allow_dispatch=True)==current,
+                "CI inventory changed during placeholder readback")
+        return {"kind":"bot-approval-placeholder",**evidence}
+    runs=ordinary.run_inventory(api,snap,wid,allow_dispatch=True)
+    newest=max(runs,key=lambda r:r["id"]) if runs else None
+    if not runs or (newest.get("status")=="completed" and newest.get("conclusion")=="action_required"):
+        try:
+            evidence=dispatch_evidence()
+            # Initial inventory and verified direct readback must identify
+            # the same placeholder; never substitute disappearance or a new run.
+            require((not runs and evidence["kind"]=="empty") or
+                    (len(runs)==1 and evidence["kind"]=="bot-approval-placeholder"
+                     and evidence["run_id"]==newest["id"]),
+                    "fresh CI inventory changed")
+        except (ValueError,KeyError,TypeError,AttributeError,OSError,RuntimeError,subprocess.SubprocessError):
+            return {"state":"hold","reason":"unverified CI approval placeholder or inventory",
+                    "retry_allowed":False}
+        waiting={"state":"awaiting-fresh-ci","retry_allowed":False}
+        if evidence["kind"]=="bot-approval-placeholder":
+            waiting["ci_placeholder_run_id"]=evidence["run_id"]
+        if not enabled or record["ci"] is not None:
+            return waiting
+        trust()
+        require(dispatch_evidence()==evidence and records(api,cfg,clean)==(rows,used)
+                and clean.records(api,cfg)==(attempts,consumed),"advance changed before CI")
+        intent={"kind":"advance-ci","key":key,"snapshot":snapshot,
+                "run_id":run_id,"run_attempt":run_attempt}
+        append(clean,writer,api,cfg,intent)
         try:
             trust()
-            require(derived_row(api,policy,cfg,clean,record)==row and
-                    check_authority(api,binding,cfg,clock)==a,"advance changed before dispatch")
-            # Native PR CI can appear while recording dispatch intent. Do
-            # not dispatch another run if one is now visible.
-            if not ordinary.run_inventory(api,snap,wid,allow_dispatch=True):
+            require(records(api,cfg,clean)[0].get(key)==dict(record,ci=intent)
+                    and clean.records(api,cfg)==(attempts,consumed),"CI intent changed")
+            # A real run or any changed/ambiguous placeholder appearing after
+            # the durable intent suppresses dispatch. Never retry that intent.
+            if dispatch_evidence()==evidence:
                 writer.dispatch_ci(row["branch"],snapshot)
-        except (ValueError,KeyError,TypeError,OSError,RuntimeError):
+            else:
+                return {"state":"hold","reason":"fresh CI inventory changed","retry_allowed":False}
+        except (ValueError,KeyError,TypeError,AttributeError,OSError,RuntimeError,subprocess.SubprocessError):
             return {"state":"hold","reason":"fresh CI dispatch unresolved","retry_allowed":False}
-        return {"state":"awaiting-fresh-ci","retry_allowed":False}
-    newest=max(runs,key=lambda r:r["id"])
+        return waiting
     if newest.get("status")!="completed":
         return {"state":"awaiting-fresh-ci"}
     if newest.get("conclusion")!="success":

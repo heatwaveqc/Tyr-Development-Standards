@@ -70,6 +70,73 @@ class OrdinaryReceiptTests(unittest.TestCase):
     def blocked(self):
         with self.assertRaises(m.ReceiptStop):
             self.observe()
+    def placeholder_fixture(self):
+        branch="feature/test"
+        repo={"full_name":m.REPO,"id":1469500330}
+        actor={"id":41898282,"login":"github-actions[bot]","type":"Bot"}
+        self.pr.update(id=5652034259)
+        self.pr["head"].update(ref=branch,repo=repo)
+        self.pr["base"].update(repo=repo)
+        self.row["branch"]=branch
+        self.run.update(conclusion="action_required",head_branch=branch,
+                        actor=actor,triggering_actor=copy.deepcopy(actor),
+                        repository=repo,head_repository=repo,
+                        head_commit={"id":self.head,"tree_id":self.tree},
+                        pull_requests=[{"id":self.pr["id"],"number":7,
+                                        "head":{"ref":branch,"sha":self.head,"repo":{"id":repo["id"]}},
+                                        "base":{"ref":"main","sha":self.base,"repo":{"id":repo["id"]}}}])
+        self.responses[""]=dict(repo,default_branch="main")
+        self.responses[self.job_path]={"total_count":0,"jobs":[]}
+        self.responses["/actions/runs/20/jobs?per_page=100"]={"total_count":0,"jobs":[]}
+        for sha in (self.head,self.candidate):
+            self.responses["/commits/"+sha+"/check-runs?filter=all&per_page=100"]={
+                "total_count":0,"check_runs":[]}
+        snap=m.live(self.api,self.row)
+        snap["branch"]=branch
+        return snap
+
+    def test_exact_never_started_bot_placeholder_is_not_ci_receipt(self):
+        snap=self.placeholder_fixture()
+        result=m.approval_placeholder(self.api,snap,10,[self.run])
+        self.assertEqual(result,{"run_id":20,"check_suite_id":30,"head":self.head,
+                                 "base":self.base,"candidate":self.candidate,"tree":self.tree})
+        self.blocked()
+
+    def test_placeholder_refuses_other_actor_run_or_candidate(self):
+        snap=self.placeholder_fixture()
+        for key,value in (("actor",{"id":22598785,"login":"heatwaveqc","type":"User"}),
+                          ("triggering_actor",{"id":41898282,"login":"wrong","type":"Bot"}),
+                          ("event","workflow_dispatch"),("run_attempt",2),
+                          ("conclusion","failure"),("status","queued"),
+                          ("head_branch","feature/other"),("pull_requests",[]),
+                          ("head_commit",{"id":self.head,"tree_id":"f"*40})):
+            with self.subTest(key=key):
+                old=self.run[key]
+                self.run[key]=value
+                with self.assertRaises(m.ReceiptStop):
+                    m.approval_placeholder(self.api,snap,10,[self.run])
+                self.run[key]=old
+        with self.assertRaises(m.ReceiptStop):
+            m.approval_placeholder(self.api,snap,10,[self.run,dict(self.run,id=21)])
+        with self.assertRaises(m.ReceiptStop):
+            m.approval_placeholder(self.api,snap,10,[dict(self.run,check_suite_id=99)])
+        self.pr["merge_commit_sha"]="f"*40
+        with self.assertRaises(m.ReceiptStop):
+            m.approval_placeholder(self.api,snap,10,[self.run])
+
+    def test_placeholder_refuses_any_jobs_or_checks_or_ambiguous_counts(self):
+        snap=self.placeholder_fixture()
+        for path,key in ((self.job_path,"jobs"),("/actions/runs/20/jobs?per_page=100","jobs"),
+                         ("/commits/"+self.head+"/check-runs?filter=all&per_page=100","check_runs"),
+                         ("/commits/"+self.candidate+"/check-runs?filter=all&per_page=100","check_runs")):
+            for data in ({"total_count":1,key:[{"id":99}]},{"total_count":1,key:[]},
+                         {"total_count":False,key:[]}, {"total_count":0,key:[{"id":99}]}):
+                with self.subTest(path=path,data=data):
+                    self.responses[path]=data
+                    with self.assertRaises(m.ReceiptStop):
+                        m.approval_placeholder(self.api,snap,10,[self.run])
+            self.responses[path]={"total_count":0,key:[]}
+
     def test_native_head_check_exact_candidate_receipt(self):
         receipt=self.observe()
         self.assertEqual(receipt["kind"],"ordinary-pr")
