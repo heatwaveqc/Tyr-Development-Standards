@@ -196,6 +196,46 @@ class BaselineTests(unittest.TestCase):
         with patch.object(m.existing,"live_candidate",return_value=pr),self.assertRaisesRegex(ValueError,"overlapping queued"):
             m.eligible(self.api,ROW,POLICY,self.cfg)
 
+class NegativeObservationTests(unittest.TestCase):
+    def test_native_blocked_is_never_eligible(self):
+        api=API()
+        cfg=configuration("native")
+        api.responses={"/pulls?state=open&sort=created&direction=asc":[
+            {"number":9,"head":{"sha":HEAD},"base":{"ref":"main"}}],
+            "/pulls/9/files":[{"filename":"docs/example.md","status":"added"}]}
+        pr={"number":9,"changed_files":1,"mergeable_state":"blocked"}
+        with patch.object(m.existing,"live_candidate",return_value=pr), \
+             patch.object(m,"baseline_changes",return_value=([],BASE)):
+            with self.assertRaisesRegex(ValueError,"native mergeability"):
+                m.eligible(api,ROW,POLICY,cfg,negative_observation=True)
+            cfg["mode"]="shadow"
+            self.assertEqual(m.eligible(api,ROW,POLICY,cfg,negative_observation=True),pr)
+            with self.assertRaisesRegex(ValueError,"native mergeability"):
+                m.eligible(api,ROW,POLICY,cfg)
+    def test_shadow_reports_exact_failed_ci_without_grant_or_positive_receipt(self):
+        with patch.object(m,"eligible",return_value={"mergeable_state":"blocked"}), \
+             patch.object(m,"baseline",return_value="verified"), \
+             patch.object(ordinary,"observe_failure",return_value={"kind":"ordinary-pr-failure"}) as negative, \
+             patch.object(m.existing,"authorization") as auth, \
+             patch.object(ordinary,"observe") as positive:
+            result=m.evaluate(API(),ROW,POLICY,configuration(),lambda _:b"")
+            self.assertEqual(result["state"],"blocked")
+            self.assertEqual(result["reason"],"required CI failed (verified exact candidate)")
+            self.assertEqual(result["snapshot"]["candidate"],CANDIDATE)
+            negative.assert_called_once()
+            auth.assert_not_called()
+            positive.assert_not_called()
+            self.assertNotIn("receipt",result)
+    def test_negative_evidence_unavailable_stays_blocked(self):
+        with patch.object(m,"eligible",return_value={"mergeable_state":"blocked"}), \
+             patch.object(m,"baseline",return_value="verified"), \
+             patch.object(ordinary,"observe_failure",side_effect=ordinary.ReceiptStop("ordinary CI exact checkout log unavailable")), \
+             patch.object(m.existing,"authorization") as auth:
+            result=m.evaluate(API(),ROW,POLICY,configuration(),lambda _:b"")
+            self.assertEqual(result["state"],"blocked")
+            self.assertNotIn("verified exact candidate",result["reason"])
+            auth.assert_not_called()
+
 class Writer:
     def __init__(self,api):
         self.api=api

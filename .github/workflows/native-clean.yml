@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: '6bd8d93030cd83617191ded5ad6ce44203c0ce54'
+          ref: '82868ccad69db88e4284f4275431259c77f17975'
           persist-credentials: false
           path: tooling
       - name: Observe native integration without write capability
