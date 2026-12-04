@@ -985,7 +985,8 @@ def bounded_output(result,run_id,run_attempt,*,profile=None):
                         hashes(item,evidence,("workflow_blob","head","base","candidate","tree"))
                         return evidence
                     if profile:
-                        ordinary.validate_bundle(receipt,snap,profile=profile,historical=True)
+                        historical=value is result and result.get("state") in ("hold","reconciled")
+                        ordinary.validate_bundle(receipt,snap,profile=profile,historical=historical)
                         projected["receipt"]={"kind":"ordinary-pr-set",
                                               "receipts":[project_receipt(item) for item in receipt["receipts"]]}
                     else:

@@ -468,6 +468,13 @@ class RequiredGateControllerTests(unittest.TestCase):
         bad=copy.deepcopy(result)
         bad["receipt"]["receipts"][1]["candidate"]="f"*40
         self.assertEqual(m.bounded_output(bad,70,1,profile=p)["state"],"hold")
+        partial=copy.deepcopy(result)
+        partial["receipt"]["receipts"].pop()
+        self.assertEqual(m.bounded_output(partial,70,1,profile=p)["state"],"hold")
+        # A genuine old completed receipt remains readable after a gate is
+        # added, but cannot project as a fresh accepted merge.
+        partial["state"]="reconciled"
+        self.assertEqual(m.bounded_output(partial,70,1,profile=p)["state"],"reconciled")
 
 if __name__=="__main__":
     unittest.main()
