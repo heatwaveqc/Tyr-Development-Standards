@@ -92,8 +92,11 @@ def verify_baseline_shape(b,*,profile=None):
                     "required_status_checks"}
             and c["strict_required_status_checks_policy"] is True
             and c["do_not_enforce_on_create"] is False
-            and c["required_status_checks"]==[{"context":context,
-                                                "integration_id":app}],
+            and (sorted(grants.canonical(x) for x in c["required_status_checks"])==
+                 sorted(grants.canonical(x) for x in profile.required_checks)
+                 if profile and isinstance(c["required_status_checks"],list)
+                 else not profile and c["required_status_checks"]==[{"context":context,
+                                                                     "integration_id":app}]),
             "strict app-bound required context baseline mismatch")
     return normalized_rules(b["rules"])
 
@@ -313,15 +316,22 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
             # Read-only diagnostic, never a merge candidate. Do not require a
             # merge grant merely to explain a verified negative check.
             baseline(api,cfg,**scope)
-            ordinary.observe_failure(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log,**scope)
+            if profile:
+                ordinary.observe_bundle_failure(api,row,profile=profile,read_log=read_log)
+            else:
+                ordinary.observe_failure(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log)
             result["reason"]="required CI failed (verified exact candidate)"
             return result
         require(pr.get("mergeable_state")=="clean","native mergeability requires attention")
         expected=grant_binding if grant_binding is not None else snapshot
         auth=existing.authorization(api,pr,expected,cfg,clock())
         protection=baseline(api,cfg,**scope)
-        receipt=ordinary.observe(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log,
-                                 **({"allow_dispatch":True} if allow_dispatch else {}),**scope)
+        if profile:
+            require(not allow_dispatch and grant_binding is None,"consumer advancement disabled")
+            receipt=ordinary.observe_bundle(api,row,profile=profile,read_log=read_log)
+        else:
+            receipt=ordinary.observe(api,row,workflow_blob=cfg["candidate_workflow_blob"],read_log=read_log,
+                                     **({"allow_dispatch":True} if allow_dispatch else {}))
         # Required native head check is bound by the ordinary receipt. Failed
         # or pending extra head checks are exceptions, not auto-repair tasks.
         checks=queue.latest_checks(list(api.pages("/commits/"+row["head"]+"/check-runs?filter=all","check_runs")))
@@ -434,7 +444,10 @@ def _records(api,cfg,*,profile=None):
                     and all(isinstance(x,str) and 0<len(x)<=500 for x in e["qa"]),
                     "ambiguous or repeated attempt record")
             native.check_snapshot(e["snapshot"],repo,target)
-            ordinary.validate_receipt(e["receipt"],e["snapshot"],profile=profile,historical=bool(profile))
+            if profile:
+                ordinary.validate_bundle(e["receipt"],e["snapshot"],profile=profile,historical=True)
+            else:
+                ordinary.validate_receipt(e["receipt"],e["snapshot"])
             require(e["authorization"]["review_id"]==e["grant_id"]
                     and isinstance(e["acceptance"],str) and re.fullmatch(r"#[1-9]\d*",e["acceptance"]),
                     "attempt grant or acceptance mismatch")
@@ -596,6 +609,8 @@ def submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
     if recheck()!=result or records(api,cfg,**scope)!=(attempts,consumed):
         return {"state":"hold","reason":"changed evidence before checkpoint"}
     snapshot=result["snapshot"]
+    if profile:
+        ordinary.validate_bundle(result["receipt"],snapshot,profile=profile)
     key=existing.digest({"grant_id":auth["review_id"],"snapshot":snapshot})
     before={"kind":"before","key":key,"grant_id":auth["review_id"],"snapshot":snapshot,
             "receipt":result["receipt"],"run_id":run_id,"run_attempt":run_attempt,"qa":obligations,
@@ -931,7 +946,7 @@ RESULT_STATES=frozenset({"integrated","divergent","closed-unmerged","moved",
                         "open-unresolved","unavailable","blocked","shadow-pass"})
 RECEIPT_IDS=("run_id","run_attempt","job_id","check_run_id","check_suite_id","workflow_id","app_id")
 
-def bounded_output(result,run_id,run_attempt):
+def bounded_output(result,run_id,run_attempt,*,profile=None):
     """Project only validated, bounded decision/evidence fields; no grant prose."""
     state=result.get("state") if isinstance(result,dict) else None
     out={"state":state if isinstance(state,str) and state in NATIVE_STATES else "hold",
@@ -960,14 +975,22 @@ def bounded_output(result,run_id,run_attempt):
         snap=value.get("snapshot")
         if isinstance(snap,dict):
             try:
-                native.check_snapshot(snap,REPO,TARGET)
+                native.check_snapshot(snap,profile.repository if profile else REPO,profile.target if profile else TARGET)
                 projected["snapshot"]={k:snap[k] for k in
                     ("repository","target","pr","head","base","candidate","tree","scope","paths","policy")}
                 receipt=value.get("receipt")
                 if isinstance(receipt,dict):
-                    receipt=ordinary.validate_receipt(receipt,snap)
-                    projected["receipt"]={k:receipt[k] for k in RECEIPT_IDS if ident(receipt.get(k))}
-                    hashes(receipt,projected["receipt"],("workflow_blob","head","base","candidate","tree"))
+                    def project_receipt(item):
+                        evidence={k:item[k] for k in RECEIPT_IDS if ident(item.get(k))}
+                        hashes(item,evidence,("workflow_blob","head","base","candidate","tree"))
+                        return evidence
+                    if profile:
+                        ordinary.validate_bundle(receipt,snap,profile=profile,historical=True)
+                        projected["receipt"]={"kind":"ordinary-pr-set",
+                                              "receipts":[project_receipt(item) for item in receipt["receipts"]]}
+                    else:
+                        receipt=ordinary.validate_receipt(receipt,snap)
+                        projected["receipt"]=project_receipt(receipt)
             except (ValueError,KeyError,TypeError,AttributeError):
                 projected["state"]="hold"
         reason=value.get("reason")
@@ -988,6 +1011,10 @@ def bounded_output(result,run_id,run_attempt):
             out["result"]=row(result["result"])
         if isinstance(result.get("snapshot"),dict):
             evidence=row(result)
+            # Top-level transaction results have a different state enum; a
+            # missing or invalid required receipt must never project green.
+            if profile and ("snapshot" not in evidence or "receipt" not in evidence):
+                out["state"]="hold"
             for k in ("snapshot","receipt"):
                 if k in evidence:
                     out[k]=evidence[k]
