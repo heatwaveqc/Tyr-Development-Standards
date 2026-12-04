@@ -9,8 +9,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from dependency_survey import SurveyError, fingerprint, observation, preflight, survey
-from dependency_survey_inventory import npm_inventory, packwiz_inventory
-from dependency_survey_providers import curseforge, modrinth, select_newer
+from dependency_survey_inventory import npm_inventory, packwiz_inventory, first_party_inventory
+from dependency_survey_providers import curseforge, modrinth, modrinth_many, github_release, select_newer
 
 SHA = "a" * 40
 NOW = "2026-12-04T12:00:00Z"
@@ -132,6 +132,63 @@ class ProviderTests(unittest.TestCase):
             return {"data":[current if idx==0 else newer],"pagination":{"index":idx,"resultCount":1,"totalCount":2}}
         self.assertEqual(curseforge(pin,target,request,api_key="fixture")["candidate"]["artifact_id"],"3")
         self.assertEqual(curseforge(pin,target,request,api_key="")["status"],"lookup failed")
+
+
+class BatchAndFirstPartyTests(unittest.TestCase):
+    def test_bulk_modrinth_missing_and_exact_pin(self):
+        hash1, hash2 = "a"*128, "b"*128
+        a = {**dep("a", "modrinth", "a.jar"), "identity":{"mod-id":"P","version":"V1"},
+             "hash":{"algorithm":"sha512","value":hash1}}
+        b = {**a,"id":"b","hash":{"algorithm":"sha512","value":hash2}}
+        current = {"id":"V1","project_id":"P","date_published":OLD,
+                   "files":[{"filename":"a.jar","hashes":{"sha512":hash1}}]}
+        latest = {"id":"V2","project_id":"P","date_published":NEW,"version_type":"release",
+                  "version_number":"2","loaders":["neoforge"],"game_versions":["1.21.1"],
+                  "files":[{"filename":"new.jar","hashes":{"sha512":"c"*128}}]}
+        calls = []
+        def request(host,path,params=None,headers=None,body=None):
+            calls.append(path)
+            return {hash1: latest if path.endswith("/update") else current}
+        target = {"loader":"neoforge","minecraft":"1.21.1","channels":["release"]}
+        result = modrinth_many([a,b],target,request)
+        self.assertEqual(result["a"]["status"],"update available")
+        self.assertEqual(result["b"]["status"],"lookup failed")
+        self.assertEqual(len(calls),2)
+
+    def test_batch_core_coverage_and_holds(self):
+        def adapter(d,t):
+            raise AssertionError("individual lookup must not run")
+        adapter.lookup_many = lambda deps,target: {d["id"]:observation("current","verified") for d in deps}
+        held = {**dep("held"),"hold":"review"}
+        result = survey(inv(dep(),held),{"fake":adapter},NOW)
+        self.assertEqual(result["counts"]["current"],1)
+        self.assertEqual(result["counts"]["held"],1)
+        adapter.lookup_many = lambda deps,target: {}
+        self.assertEqual(survey(inv(dep()),{"fake":adapter},NOW)["counts"]["lookup failed"],1)
+
+    def test_first_party_and_github_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"runtime.json").write_text(json.dumps({"schema":1,"modules":[
+                {"mod_id":"local","directory":"compat/local"},
+                {"mod_id":"remote","directory":"compat/remote","release":{
+                    "repository":"example/remote","tag":"v1.0","source_commit":SHA,
+                    "filename":"remote-1.0.jar","sha256":"a"*64}}]}))
+            rows = first_party_inventory(root,"runtime.json",SHA)
+            self.assertEqual(rows[0]["provider"],"source")
+            self.assertEqual(rows[1]["provider"],"github")
+            current = {"tag_name":"v1.0","draft":False,"published_at":OLD,
+                       "assets":[{"name":"remote-1.0.jar","digest":"sha256:"+"a"*64}]}
+            newer = {"tag_name":"v1.1","draft":False,"prerelease":False,"published_at":NEW,
+                     "assets":[{"name":"remote-1.1.jar","digest":"sha256:"+"b"*64,"id":12}]}
+            def request(host,path,params=None,headers=None):
+                return current if "/tags/" in path else [newer]
+            result = github_release(rows[1],{"channels":["release"]},request)
+            self.assertEqual(result["candidate"]["artifact_id"],"12")
+            self.assertEqual(result["candidate"]["target_compatibility"],"not verified")
+            current["assets"][0]["digest"] = None
+            with self.assertRaises(SurveyError):
+                github_release(rows[1],{"channels":["release"]},request)
 
 
 if __name__ == "__main__":

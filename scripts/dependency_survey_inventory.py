@@ -47,7 +47,7 @@ def packwiz_inventory(root, source_sha):
         pin = tomllib.loads(raw.decode())
         update = pin.get("update", {})
         providers = [p for p in ("modrinth", "curseforge") if p in update]
-        provider = providers[0] if len(providers) == 1 else "custom"
+        provider = providers[0] if len(providers) == 1 and path.startswith("mods/") else "custom"
         ident = dict(update.get(provider, {}))
         download = pin.get("download", {})
         dep = {
@@ -64,7 +64,8 @@ def packwiz_inventory(root, source_sha):
     result = {"schema": SCHEMA, "source_sha": source_sha, "dependencies": deps,
               "target": {"minecraft": versions["minecraft"], "loader": loaders[0],
                          "loader_version": versions[loaders[0]], "channels": ["release"]},
-              "coverage_gaps": ["First-party assembly selections, embedded and non-Packwiz dependencies require explicit inventory reconciliation."]}
+              "coverage_gaps": ["First-party assembly selections require explicit inventory reconciliation.",
+                                "Embedded and non-Packwiz dependencies require explicit inventory reconciliation."]}
     validate_inventory(result)
     return result
 
@@ -96,3 +97,29 @@ def npm_inventory(root, source_sha):
               "coverage_gaps": ["Non-npm tooling, embedded and vendored dependencies not covered by package-lock."]}
     validate_inventory(result)
     return result
+
+
+def first_party_inventory(root, manifest, source_sha):
+    """Enumerate explicitly selected source-built modules and immutable releases."""
+    raw = inside(root, manifest).read_bytes()
+    spec = json.loads(raw)
+    if spec.get("schema") != 1 or not isinstance(spec.get("modules"), list):
+        raise SurveyError("unsupported first-party runtime manifest")
+    rows = []
+    for module in spec["modules"]:
+        mod_id = module["mod_id"]
+        directory = module["directory"]
+        inside(root, directory)
+        release = module.get("release")
+        row = {"id": "first-party:" + mod_id, "name": mod_id, "scope": "runtime",
+               "manifest_sha256": hashlib.sha256(raw).hexdigest(), "directory": directory}
+        if release is None:
+            row.update(provider="source", version=source_sha, identity={"directory": directory},
+                       hold="Selected local source build; no published dependency pin")
+        else:
+            row.update(provider="github", version=release["tag"],
+                       identity={"repository": release["repository"], "tag": release["tag"],
+                                 "filename": release["filename"], "source_commit": release["source_commit"]},
+                       hash={"algorithm": "sha256", "value": release["sha256"]})
+        rows.append(row)
+    return rows
