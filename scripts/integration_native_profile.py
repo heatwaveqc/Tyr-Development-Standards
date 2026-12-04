@@ -6,7 +6,7 @@ The runtime must load this from a verified committed default-branch config and
 bind it to the native caller identity before using it. Profile parsing alone
 does not enable any executor.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 import integration_policy
@@ -19,9 +19,11 @@ PRODUCTS=frozenset("heatwaveqc/"+name for name in (
     "Too-Much-Chaos"))
 ACTIONS_APP=15368
 ACTIONS_BOT=41898282
-PROFILE_FIELDS={"repository_id","workflow","workflow_id","context","app_id",
-                "required_steps","identity_format"}
-IDENTITY_FORMATS={"candidate-v1","module-commit-v1"}
+PROFILE_FIELDS={"repository_id","gates"}
+GATE_FIELDS={"workflow","workflow_id","workflow_blob","context","app_id",
+             "required_steps","identity_format"}
+IDENTITY_FORMATS={"candidate-v1","module-commit-v1","checkout-v1"}
+MAX_GATES=16
 
 def require(ok,reason):
     if not ok:
@@ -42,12 +44,8 @@ def printable(value,limit):
         32<=ord(c)<127 for c in value)
 
 @dataclass(frozen=True)
-class Profile:
-    """One immutable consumer repository, integration target and ordinary CI gate."""
-    repository:str
-    repository_id:int
-    default_branch:str
-    target:str
+class Gate:
+    """One exact reviewed native required check and its workflow/steps."""
     workflow:str
     workflow_id:int
     workflow_blob:str
@@ -55,6 +53,59 @@ class Profile:
     app_id:int
     required_steps:tuple
     identity_format:str
+
+@dataclass(frozen=True)
+class Profile:
+    """One immutable consumer repository, target and complete required gate set."""
+    repository:str
+    repository_id:int
+    default_branch:str
+    target:str
+    gates:tuple
+    selected:int=0
+
+    @property
+    def gate(self):
+        return self.gates[self.selected]
+
+    @property
+    def workflow(self):
+        return self.gate.workflow
+
+    @property
+    def workflow_id(self):
+        return self.gate.workflow_id
+
+    @property
+    def workflow_blob(self):
+        return self.gate.workflow_blob
+
+    @property
+    def context(self):
+        return self.gate.context
+
+    @property
+    def app_id(self):
+        return self.gate.app_id
+
+    @property
+    def required_steps(self):
+        return self.gate.required_steps
+
+    @property
+    def identity_format(self):
+        return self.gate.identity_format
+
+    def gate_profiles(self):
+        return tuple(replace(self,selected=i) for i in range(len(self.gates)))
+
+    @property
+    def workflow_contexts(self):
+        return frozenset(g.context for g in self.gates if g.workflow==self.workflow)
+
+    @property
+    def required_checks(self):
+        return [{"context":g.context,"integration_id":g.app_id} for g in self.gates]
 
     @property
     def root(self):
@@ -79,8 +130,8 @@ def load(raw,policy,env):
 
     Caller must first verify committed input bytes and immutable tooling pin.
     No fallback to a Standards identity is permitted for consumer configuration.
-    This first profile supports a single required ordinary gate job; more complex
-    native gate shapes remain unsupported until reviewed evidence support exists.
+    Every required job has its own immutable native check evidence. Jobs in
+    the same workflow share one exact reviewed workflow identity and run.
     """
     require(isinstance(raw,dict) and isinstance(policy,dict),"configuration")
     p=raw.get("native_profile")
@@ -100,21 +151,43 @@ def load(raw,policy,env):
             and env.get("GITHUB_WORKFLOW_REF")==repository+"/.github/workflows/"+caller+"@refs/heads/"+default,
             "trusted caller")
     require(raw.get("allow_clean_advance") is False,"exact-current only")
-    require(isinstance(p["workflow"],str) and integration_policy.FILE.fullmatch(p["workflow"])
-            and p["workflow"]!=caller and ident(p["workflow_id"]),"gate identity")
-    blob=raw.get("candidate_workflow_blob")
-    require(isinstance(blob,str) and integration_policy.SHA.fullmatch(blob),"gate blob")
-    require(printable(p["context"],200) and type(p["app_id"]) is int and p["app_id"]==ACTIONS_APP,
-            "app-bound required context")
-    steps=p["required_steps"]
-    require(isinstance(steps,list) and 3<=len(steps)<=50 and all(printable(x,160) for x in steps)
-            and len(set(steps))==len(steps),"ordered required steps")
-    require(isinstance(p["identity_format"],str) and p["identity_format"] in IDENTITY_FORMATS,
-            "identity proof format")
+    entries=p["gates"]
+    require(isinstance(entries,list) and 1<=len(entries)<=MAX_GATES,"required gate inventory")
+    gates=[]
+    workflows={}
+    ids={}
+    contexts=set()
+    for g in entries:
+        require(isinstance(g,dict) and set(g)==GATE_FIELDS,"gate fields")
+        name=g["workflow"]
+        wid=g["workflow_id"]
+        blob=g["workflow_blob"]
+        context=g["context"]
+        require(isinstance(name,str) and integration_policy.FILE.fullmatch(name)
+                and name!=caller and ident(wid),"gate identity")
+        require(isinstance(blob,str) and integration_policy.SHA.fullmatch(blob),"gate blob")
+        require(printable(context,200) and type(g["app_id"]) is int and g["app_id"]==ACTIONS_APP
+                and context not in contexts,"unique app-bound required context")
+        contexts.add(context)
+        fmt=g["identity_format"]
+        require(isinstance(fmt,str) and fmt in IDENTITY_FORMATS,"identity proof format")
+        steps=g["required_steps"]
+        require(isinstance(steps,list) and (2 if fmt=="checkout-v1" else 3)<=len(steps)<=50
+                and all(printable(x,160) for x in steps) and len(set(steps))==len(steps),
+                "ordered required steps")
+        if fmt=="checkout-v1":
+            # The reviewed auxiliary workflow uses the real checkout action
+            # before tests. Do not treat a free-form test log as checkout proof.
+            require(steps[0] in ("Run actions/checkout@v4","Checkout exact candidate"),
+                    "explicit checkout step")
+        previous=workflows.setdefault(name,{"blob":blob,"jobs":[],"allowed_skipped":[]})
+        require(previous["blob"]==blob and ids.setdefault(wid,name)==name
+                and all(prior.workflow_id==wid for prior in gates if prior.workflow==name),
+                "conflicting workflow identity")
+        previous["jobs"].append(context)
+        gates.append(Gate(name,wid,blob,context,g["app_id"],tuple(steps),fmt))
+    require(raw.get("candidate_workflow_blob")==gates[0].workflow_blob,"primary gate blob mismatch")
     gate=policy.get("ordinary_policy",{}).get(target,{})
     require(gate.get("paths")==raw.get("allowed_paths")
-            and gate.get("workflows")=={p["workflow"]:{"blob":blob,"jobs":[p["context"]],
-                                                          "allowed_skipped":[]}},
-            "ordinary gate policy mismatch")
-    return Profile(repository,p["repository_id"],default,target,p["workflow"],p["workflow_id"],
-                   blob,p["context"],p["app_id"],tuple(steps),p["identity_format"])
+            and gate.get("workflows")==workflows,"ordinary gate policy mismatch")
+    return Profile(repository,p["repository_id"],default,target,tuple(gates))
