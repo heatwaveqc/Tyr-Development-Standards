@@ -261,6 +261,10 @@ def job(api, snap, run, *, conclusion="success",profile=None):
             and [names[n]["number"] for n in expected]==sorted(names[n]["number"] for n in expected),
             "ordinary CI steps missing or reordered")
     if profile:
+        if profile.identity_format=="module-success-wrapper-v1":
+            require(conclusion=="success" and tuple(s["name"] for s in steps)==(
+                "Set up job",*profile.required_steps,"Complete job"),
+                "module wrapper step inventory mismatch")
         # Consumer gates explicitly enumerate mandatory ordered steps. Never
         # substitute a skipped/pending test or allow dispatch evidence.
         if conclusion=="failure":
@@ -315,6 +319,23 @@ def check(api,snap,run,jid,*,conclusion="success",profile=None):
 
 def log_proof(raw,snap,*,dispatch=False,profile=None):
     require(not profile or not dispatch,"consumer dispatch not ordinary CI")
+    if profile and profile.identity_format=="module-success-wrapper-v1":
+        # The reviewed workflow blob and the real module's checkout receipt
+        # establish candidate identity. The wrapper contributes its distinct
+        # required native check and a corroborated successful dependency
+        # result. Both must appear in the same exact receipt bundle.
+        require(isinstance(raw,bytes) and len(raw)<=MAX_LOG,
+                "module wrapper log unavailable")
+        lines=[re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z\s+","",
+                      re.sub(r"\x1b\[[0-9;]*m","",line)).strip()
+               for line in raw.decode("utf-8",errors="replace").splitlines()]
+        command='test "$MODULE_RESULT" = success'
+        require([line for line in lines if line.startswith("##[group]Run test ")]==
+                    ["##[group]Run "+command]
+                and [line for line in lines if line.startswith("test ")]==[command]
+                and [line for line in lines if line.startswith("MODULE_RESULT:")]==["MODULE_RESULT: success"],
+                "module wrapper success dependency proof missing or ambiguous")
+        return
     # Reuse the established checkout parser, then corroborate the trusted
     # gate's own pre-test identity line. Neither logs nor job success alone
     # establish the checked object.
@@ -375,6 +396,8 @@ def observe(api,row,*,workflow_blob,read_log,allow_dispatch=False,profile=None):
 
 def observe_failure(api,row,*,workflow_blob,read_log,profile=None):
     """Exact negative evidence only. Cannot be passed to validate_receipt."""
+    require(not profile or profile.identity_format!="module-success-wrapper-v1",
+            "module wrapper failure alone is not exact candidate validation")
     require(api.root==(profile.root if profile else "https://api.github.com/repos/"+REPO) and callable(read_log),
             "ordinary failure API scope invalid")
     if profile:
