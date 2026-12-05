@@ -1,14 +1,11 @@
 {
-  "schema": 1,
+  "schema": 2,
   "mode": "native",
   "repository": "heatwaveqc/Tyr-Development-Standards",
   "target": "main",
-  "tooling_sha": "30280d0b618993a8867aab7756f83ed9d7ba818c",
+  "tooling_sha": "9e651a6e85d687d8781e3cb0653ddfb66c474491",
   "caller": "native-clean.yml",
   "candidate_workflow_blob": "d8e85f46a2275e2b8fd0673ebffefc7cb4715952",
-  "allowed_paths": [
-    "docs/integration-shadow-pilot.md"
-  ],
   "integrator_ids": [
     22598785
   ],
@@ -73,5 +70,10 @@
       15368
     ]
   },
-  "allow_clean_advance": false
+  "allow_clean_advance": false,
+  "production_policy": {
+    "schema": 1,
+    "kind": "standards",
+    "excluded_paths": []
+  }
 }
