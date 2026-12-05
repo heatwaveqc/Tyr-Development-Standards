@@ -61,6 +61,33 @@ Retain stricter local gates. Unsupported protection shapes remain manual.
   runtime variable and reviewed mirror must agree. Revocation remains
   possible after merge opt-in is disabled.
 
+### Existing required module success wrapper
+
+Some adopted module callers still enforce the native `compile-and-test`
+context, a one-step `needs: module` wrapper over the exact candidate
+`module / verify` job. Preserve the actual protected context rather than
+rename or weaken it to fit the controller. In this specific reviewed
+composition, declare two gates in the same immutable `module-ci.yml`
+workflow: the real `module / verify` gate with `identity_format:
+module-commit-v1` and explicit JSON boolean `required: false`; the
+`compile-and-test` gate with `identity_format: module-success-wrapper-v1`,
+`required: true`, and `required_steps: ["Require successful shared module verification"]`.
+Both use the same workflow ID/blob and Actions app. Review the exact
+caller source: wrapper uses `needs: module`, `if: always()`, and
+`MODULE_RESULT: ${{ needs.module.result }}` to run
+`test "$MODULE_RESULT" = success`. The actual module job must retain
+checkout, toolchain selection, compilation, tests, artifact provenance and
+its reviewed ordered steps. The native ruleset baseline contains only the
+actual required check (wrapper); ordinary policy jobs contains both.
+An evidence-only module is mandatory, never skipped/optional. No other
+evidence-only or wrapper shape is accepted. Both jobs must have successful
+native checks bound to the same run, attempt, suite, immutable workflow and
+exact candidate; actual module log must establish checkout and commit/tree/
+parents, wrapper log must corroborate the command and successful dependency
+result. Neither receipt alone can authorize a merge. Any change in actual
+required rules, job shape, pin or permissions requires reviewed
+reconciliation. The default for all other gates remains `required: true`.
+
 ## Deterministic generation
 
 Set `REVIEWED_TOOLING_SHA` to the exact correction source SHA recorded in #103, and check out that immutable revision. From that checkout, supply local
