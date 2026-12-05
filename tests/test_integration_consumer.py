@@ -351,6 +351,7 @@ class PreToolingGuardTests(unittest.TestCase):
         scripts=["\n".join(line[10:] for line in g.split("          PY\n",1)[0].splitlines())
                  for g in guards]
         self.assertEqual(scripts,[scripts[0]]*3)
+        self.assertNotIn("$"+"{{",scripts[0],"GitHub evaluates expressions even inside quoted heredoc source")
         f,cfg,policy,env,event=setup()
         cfg["mode"]="shadow"
         files=provision.render(cfg,policy,{},settings(),{"module-ci.yml":"Module CI"},PIN)
