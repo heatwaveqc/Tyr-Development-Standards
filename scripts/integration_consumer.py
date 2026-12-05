@@ -20,6 +20,7 @@ import integration_native_profile as profiles
 import integration_ordinary_receipt as ordinary
 import integration_policy
 import integration_production as production
+import integration_target as targets
 import integration_queue as queue
 import repository_settings_mirror as mirror
 from integration_shadow_report import read_native_log
@@ -41,25 +42,28 @@ def revision(path):
 
 def local_inputs(local,tooling,pin,env):
     """Read verified committed inputs, not caller-supplied paths or PR content."""
+    inputs=targets.paths(env.get("TYR_PROFILE_KEY", ""),env["GITHUB_REPOSITORY"])
     current=ordinary.sha(env["GITHUB_SHA"])
     ordinary.sha(pin)
     require(revision(local)==current and revision(tooling)==pin,
             "untrusted checkout")
-    existing.verify_trusted_input(local/INPUTS[0],current)
-    preliminary=mirror.decode((local/INPUTS[0]).read_text(encoding="utf-8"))
-    names=tuple(n for n in INPUTS if not (production.enabled(preliminary) and n==INPUTS[2]))
+    existing.verify_trusted_input(local/inputs[0],current)
+    preliminary=mirror.decode((local/inputs[0]).read_text(encoding="utf-8"))
+    names=tuple(n for n in inputs if not (production.enabled(preliminary) and n==inputs[2]))
     for name in names:
         p=local/name
         require(p.resolve().is_relative_to(local.resolve()),"untrusted local path")
         existing.verify_trusted_input(p,current)
-    raw=mirror.decode((local/INPUTS[0]).read_text(encoding="utf-8"))
-    require(raw["tooling_sha"]==pin and raw["caller"]=="native-clean.yml",
+    raw=mirror.decode((local/inputs[0]).read_text(encoding="utf-8"))
+    require(raw["tooling_sha"]==pin and raw["caller"]==Path(inputs[4]).name,
             "tooling/caller pin mismatch")
-    policy=integration_policy.load(local/INPUTS[1])
+    policy=integration_policy.load(local/inputs[1])
+    if env.get("TYR_PROFILE_KEY"):
+        require(raw["target"]==targets.KEYS[env["TYR_PROFILE_KEY"]] and raw.get("production_policy",{}).get("kind")=="pack","target profile mismatch")
     profile=profiles.load(raw,policy,env)
-    text=(local/INPUTS[3]).read_text(encoding="utf-8")
+    text=(local/inputs[3]).read_text(encoding="utf-8")
     cfg=clean.config_from_mirror(raw,policy,text,profile=profile)
-    qa={} if production.enabled(cfg) else mirror.decode((local/INPUTS[2]).read_text(encoding="utf-8"))
+    qa={} if production.enabled(cfg) else mirror.decode((local/inputs[2]).read_text(encoding="utf-8"))
     require(isinstance(qa,dict),"invalid QA map")
     return raw,policy,profile,cfg,qa,text
 

@@ -19,6 +19,7 @@ class MainCITests(unittest.TestCase):
 
     def test_only_verified_merge_dispatches(self):
         api,cfg,p,rows=self.fixture()
+        p.gates.append(SimpleNamespace(workflow='auxiliary.yml',workflow_blob='other'))
         with patch.object(ci.clean,'records',return_value=(rows,{})),patch.object(ci.native,'acquire',return_value={'state':'integrated','merge_commit':'a'*40}):
             self.assertEqual(ci.plan(api,cfg,p,'a'*40,10)['state'],'dispatch')
         for state in ['not-submitted','hold']:

@@ -59,6 +59,7 @@ class Gate:
     required_steps:tuple
     identity_format:str
     required:bool=True
+    allowed_skipped_steps:tuple=()
 
 @dataclass(frozen=True)
 class Profile:
@@ -102,6 +103,10 @@ class Profile:
     @property
     def identity_format(self):
         return self.gate.identity_format
+
+    @property
+    def allowed_skipped_steps(self):
+        return self.gate.allowed_skipped_steps
 
     def gate_profiles(self):
         return tuple(replace(self,selected=i) for i in range(len(self.gates)))
@@ -169,7 +174,7 @@ def load(raw,policy,env):
     ids={}
     contexts=set()
     for g in entries:
-        require(isinstance(g,dict) and GATE_FIELDS<=set(g)<=GATE_FIELDS|{"required"},"gate fields")
+        require(isinstance(g,dict) and GATE_FIELDS<=set(g)<=GATE_FIELDS|{"required","allowed_skipped_steps"},"gate fields")
         required=g.get("required",True)
         require(type(required) is bool,"native required gate flag")
         name=g["workflow"]
@@ -204,7 +209,10 @@ def load(raw,policy,env):
                 and all(prior.workflow_id==wid for prior in gates if prior.workflow==name),
                 "conflicting workflow identity")
         previous["jobs"].append(context)
-        gates.append(Gate(name,wid,blob,context,g["app_id"],tuple(steps),fmt,required))
+        optional=g.get("allowed_skipped_steps",[])
+        require(isinstance(optional,list) and len(optional)<=16 and len(set(optional))==len(optional)
+                and all(printable(n,160) and n not in steps for n in optional),"skipped step inventory")
+        gates.append(Gate(name,wid,blob,context,g["app_id"],tuple(steps),fmt,required,tuple(optional)))
     skipped=p.get("nonrequired_skipped",{})
     require(isinstance(skipped,dict) and set(skipped)<=set(workflows),"nonrequired workflow inventory")
     for name,names in skipped.items():

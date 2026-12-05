@@ -17,7 +17,7 @@ import integration_queue as queue
 def plan(api, cfg, profile, source, run_id):
     if (cfg.get('schema') != 2 or cfg['production_policy']['kind'] != 'module'
             or profile.target != profile.default_branch or profile.target != 'main'
-            or {g.workflow for g in profile.gates} != {'module-ci.yml'}):
+            or not any(g.workflow == 'module-ci.yml' for g in profile.gates)):
         raise ValueError('unsupported module main CI target')
     profile.verify_api(api)
     if api.get('/git/ref/heads/main')['object']['sha'] != source:
@@ -34,7 +34,7 @@ def plan(api, cfg, profile, source, run_id):
     if result.get('state') != 'integrated' or result.get('merge_commit') != source:
         raise ValueError('actual native merge differs')
     blob = api.get('/contents/.github/workflows/module-ci.yml?ref=' + source)['sha']
-    if any(g.workflow_blob != blob for g in profile.gates):
+    if any(g.workflow_blob != blob for g in profile.gates if g.workflow == "module-ci.yml"):
         raise ValueError('module CI changed')
     data = api.get('/actions/workflows/module-ci.yml/runs?branch=main&head_sha=' + source + '&per_page=100')
     rows = data['workflow_runs']

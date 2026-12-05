@@ -1008,7 +1008,8 @@ def native_opt_in(cfg,env,*,profile=None):
     require((cfg["mode"]=="native")==enabled,"native mode/opt-in mismatch")
     if enabled and profile:
         require(cfg["repository"]==profile.repository and cfg["target"]==profile.target
-                and cfg["allow_clean_advance"] is False and cfg["caller"]=="native-clean.yml",
+                and cfg["allow_clean_advance"] is False
+                and cfg["caller"]=="native-clean"+("-"+env["TYR_PROFILE_KEY"] if env.get("TYR_PROFILE_KEY") else "")+".yml",
                 "consumer native scope mismatch")
     elif enabled:
         require(cfg["ledger"]=={"issue_number":48,"issue_id":6771650296,
