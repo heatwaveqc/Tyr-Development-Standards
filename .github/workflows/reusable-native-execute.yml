@@ -5,9 +5,14 @@ on:
       tooling_sha:
         type: string
         required: true
+    outputs:
+      main_sha:
+        value: ${{ jobs.execute.outputs.main_sha }}
 permissions: {}
 jobs:
   execute:
+    outputs:
+      main_sha: ${{ steps.execute.outputs.main_sha }}
     permissions:
       contents: write
       actions: read
@@ -68,12 +73,20 @@ jobs:
           require(len(sections)==2)
           blocks=re.split(r"(?m)^  ([A-Za-z0-9_-]+):$",sections[1])
           operations=["observe","execute","revoke"]
-          require(blocks[0]=="" and blocks[1::2]==operations)
+          extra=cfg.get("schema")==2 and cfg.get("production_policy",{}).get("kind")=="module"
+          require(blocks[0]=="" and blocks[1::2]==operations+(["main_ci"] if extra else []))
           for operation, block in zip(operations,blocks[2::2]):
               target="heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-"+operation+".yml@"+pin
               require(re.findall(r"(?m)^    uses: (.+)$",block)==[target]
                       and re.findall(r"(?m)^      tooling_sha: '([^']+)'$",block)==[pin]
                       and not re.search(r"(?m)^      operation:",block))
+          if extra:
+              block=blocks[-1]
+              target="heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-main-ci.yml@"+pin
+              require(re.findall(r"(?m)^    uses: (.+)$",block)==[target]
+                      and re.findall(r"(?m)^      tooling_sha: '([^']+)'$",block)==[pin]
+                      and re.findall(r"(?m)^    needs: (.+)$",block)==["execute"]
+                      and re.findall(r"(?m)^      source_sha: (.+)$",block)==["${{ needs.execute.outputs.main_sha }}"])
           PY
       - name: Checkout immutable reviewed tooling
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -83,6 +96,7 @@ jobs:
           persist-credentials: false
           path: tooling
       - name: Run repository-local execute
+        id: execute
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TOOLING_SHA: ${{ inputs.tooling_sha }}

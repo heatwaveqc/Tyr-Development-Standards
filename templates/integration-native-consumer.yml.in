@@ -93,3 +93,16 @@ jobs:
     uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-revoke.yml@@@PIN@@
     with:
       tooling_sha: '@@PIN@@'
+  main_ci:
+    if: ${{ needs.execute.outputs.main_sha != '' }}
+    needs: execute
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      pull-requests: read
+      issues: read
+    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-main-ci.yml@@@PIN@@
+    with:
+      tooling_sha: '@@PIN@@'
+      source_sha: ${{ needs.execute.outputs.main_sha }}

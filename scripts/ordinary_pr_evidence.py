@@ -62,7 +62,8 @@ def observe(pr,bases,api,*,repo,policies):
     n=snap["pr"]; head=snap["head"]
     files=api(f"/pulls/{n}/files?per_page=100")
     paths={f["filename"] for f in files}
-    scoped=(0<len(files)<100 and paths<=set(policy.get("paths",[])) and all(f["status"]=="modified" for f in files))
+    scoped=(0<len(files)<3000 and len(files)==pr.get("changed_files",len(files)) and (policy.get("scope")=="production-v1" or
+            paths<=set(policy.get("paths",[])) and all(f["status"]=="modified" for f in files)))
     runs=api("/actions/runs?event=pull_request&head_sha="+head+"&per_page=100")["workflow_runs"]
     # Newest attempt for each workflow; do not silently substitute old successes.
     latest={}

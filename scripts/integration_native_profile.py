@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 import re
 
 import integration_policy
+import integration_production as production
 
 # Owner-approved #103 rollout; template and non-Minecraft projects are excluded.
 PRODUCTS=frozenset("heatwaveqc/"+name for name in (
@@ -68,6 +69,7 @@ class Profile:
     target:str
     gates:tuple
     selected:int=0
+    nonrequired_skipped:tuple=()
 
     @property
     def gate(self):
@@ -109,6 +111,10 @@ class Profile:
         return frozenset(g.context for g in self.gates if g.workflow==self.workflow)
 
     @property
+    def workflow_skipped(self):
+        return frozenset(dict(self.nonrequired_skipped).get(self.workflow,()))
+
+    @property
     def required_checks(self):
         return [{"context":g.context,"integration_id":g.app_id} for g in self.gates if g.required]
 
@@ -140,7 +146,7 @@ def load(raw,policy,env):
     """
     require(isinstance(raw,dict) and isinstance(policy,dict),"configuration")
     p=raw.get("native_profile")
-    require(isinstance(p,dict) and set(p)==PROFILE_FIELDS,"fields")
+    require(isinstance(p,dict) and PROFILE_FIELDS <= set(p) <= PROFILE_FIELDS | {"nonrequired_skipped"},"fields")
     repository=raw.get("repository")
     target=raw.get("target")
     default=policy.get("default_branch")
@@ -199,6 +205,13 @@ def load(raw,policy,env):
                 "conflicting workflow identity")
         previous["jobs"].append(context)
         gates.append(Gate(name,wid,blob,context,g["app_id"],tuple(steps),fmt,required))
+    skipped=p.get("nonrequired_skipped",{})
+    require(isinstance(skipped,dict) and set(skipped)<=set(workflows),"nonrequired workflow inventory")
+    for name,names in skipped.items():
+        require(isinstance(names,list) and len(names)<=16 and len(set(names))==len(names)
+                and all(printable(n,200) and n not in workflows[name]["jobs"] for n in names),
+                "nonrequired skipped job inventory")
+        workflows[name]["allowed_skipped"]=sorted(names)
     # A no-checkout wrapper is never an independent exact-candidate receipt.
     # Its associated real module job is mandatory evidence even when native
     # protection requires only the wrapper. Both are pinned to one workflow.
@@ -220,6 +233,8 @@ def load(raw,policy,env):
             "linked module requires actual checkout and validation steps")
     require(raw.get("candidate_workflow_blob")==gates[0].workflow_blob,"primary gate blob mismatch")
     gate=policy.get("ordinary_policy",{}).get(target,{})
-    require(gate.get("paths")==raw.get("allowed_paths")
+    require((gate.get("scope")==production.SCOPE if production.enabled(raw) else
+             gate.get("paths")==raw.get("allowed_paths"))
             and gate.get("workflows")==workflows,"ordinary gate policy mismatch")
-    return Profile(repository,p["repository_id"],default,target,tuple(gates))
+    return Profile(repository,p["repository_id"],default,target,tuple(gates),
+                   nonrequired_skipped=tuple((k,tuple(sorted(v))) for k,v in sorted(skipped.items())))

@@ -31,9 +31,6 @@
   },
   "ordinary_policy": {
     "main": {
-      "paths": [
-        "docs/integration-shadow-pilot.md"
-      ],
       "workflows": {
         "standards-gate.yml": {
           "blob": "d8e85f46a2275e2b8fd0673ebffefc7cb4715952",
@@ -42,7 +39,8 @@
           ],
           "allowed_skipped": []
         }
-      }
+      },
+      "scope": "production-v1"
     }
   }
 }

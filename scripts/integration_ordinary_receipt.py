@@ -232,7 +232,7 @@ def job(api, snap, run, *, conclusion="success",profile=None):
     result = api.get(f"/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100")
     jobs = result["jobs"]
     if profile:
-        expected_jobs=profile.workflow_contexts
+        expected_jobs=profile.workflow_contexts | profile.workflow_skipped
         require(isinstance(jobs,list) and type(result.get("total_count")) is int
                 and result["total_count"]==len(jobs)==len(expected_jobs)
                 and all(isinstance(j,dict) and positive(j.get("id")) and isinstance(j.get("name"),str)
@@ -240,6 +240,12 @@ def job(api, snap, run, *, conclusion="success",profile=None):
                 and len({j["id"] for j in jobs})==len(jobs)
                 and {j["name"] for j in jobs}==expected_jobs,
                 "consumer CI complete required job inventory mismatch")
+        for extra in jobs:
+            if extra["name"] in profile.workflow_skipped:
+                require(extra.get("run_id")==rid and extra.get("run_attempt")==attempt
+                        and extra.get("head_sha")==snap["head"]
+                        and extra.get("status")=="completed" and extra.get("conclusion")=="skipped",
+                        "nonrequired job did not match reviewed skipped state")
         j=next(j for j in jobs if j["name"]==profile.context)
     else:
         require(result.get("total_count") == 1 and len(jobs)==1, "ordinary CI job inventory mismatch")

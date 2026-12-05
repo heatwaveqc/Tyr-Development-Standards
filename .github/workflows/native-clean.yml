@@ -6,7 +6,7 @@ on:
     workflows: [Standards required validation]
     types: [completed]
   schedule:
-    - cron: '17,47 * * * *'
+    - cron: '17 7 * * *'
   workflow_dispatch:
 permissions: {}
 jobs:
@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: '30280d0b618993a8867aab7756f83ed9d7ba818c'
+          ref: '48d6e7be9514da151af34847e9116188ad7a723b'
           persist-credentials: false
           path: tooling
       - name: Observe without write capability
@@ -66,7 +66,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-      actions: write
+      actions: read
       checks: read
     env:
       TYR_NATIVE_INTEGRATION_ENABLED: 'true'
@@ -86,7 +86,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: '30280d0b618993a8867aab7756f83ed9d7ba818c'
+          ref: '48d6e7be9514da151af34847e9116188ad7a723b'
           persist-credentials: false
           path: tooling
       - name: Execute at most one authorized native integration step
