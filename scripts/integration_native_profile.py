@@ -211,7 +211,7 @@ def load(raw,policy,env):
         previous["jobs"].append(context)
         optional=g.get("allowed_skipped_steps",[])
         require(isinstance(optional,list) and len(optional)<=16 and len(set(optional))==len(optional)
-                and all(printable(n,160) and n not in steps for n in optional),"skipped step inventory")
+                and all(isinstance(n,str) and 0<len(n)<=160 and n==n.strip() and n.isprintable() and n not in steps for n in optional),"skipped step inventory")
         gates.append(Gate(name,wid,blob,context,g["app_id"],tuple(steps),fmt,required,tuple(optional)))
     skipped=p.get("nonrequired_skipped",{})
     require(isinstance(skipped,dict) and set(skipped)<=set(workflows),"nonrequired workflow inventory")

@@ -37,10 +37,10 @@ class TargetTests(unittest.TestCase):
     def test_only_reviewed_optional_steps_may_skip(self):
         f=native.ConsumerReceiptTests();f.setUp()
         raw,policy,env=native.config()
-        raw['native_profile']['gates'][0]['allowed_skipped_steps']=['Inactive infrastructure branch']
+        raw['native_profile']['gates'][0]['allowed_skipped_steps']=['Inactive infrastructure branch — legacy']
         f.profile=profiles.load(raw,policy,env)
         job=f.f.jobs['jobs'][0]
-        job['steps'].append({'name':'Inactive infrastructure branch','number':99,'status':'completed','conclusion':'skipped'})
+        job['steps'].append({'name':'Inactive infrastructure branch — legacy','number':99,'status':'completed','conclusion':'skipped'})
         self.assertEqual(f.observe()['job_id'],40)
         job['steps'][-1]['name']='Unreviewed test'
         with self.assertRaises(ValueError):f.observe()
