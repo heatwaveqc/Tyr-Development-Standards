@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: '9e651a6e85d687d8781e3cb0653ddfb66c474491'
+          ref: '48d6e7be9514da151af34847e9116188ad7a723b'
           persist-credentials: false
           path: tooling
       - name: Observe without write capability
@@ -86,7 +86,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: '9e651a6e85d687d8781e3cb0653ddfb66c474491'
+          ref: '48d6e7be9514da151af34847e9116188ad7a723b'
           persist-credentials: false
           path: tooling
       - name: Execute at most one authorized native integration step

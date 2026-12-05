@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: d6725412068456503df0a26031b4eb20354a6904
+          ref: 48d6e7be9514da151af34847e9116188ad7a723b
           path: tools
           persist-credentials: false
       - name: Validate exact command and dispatch only approved release workflow
