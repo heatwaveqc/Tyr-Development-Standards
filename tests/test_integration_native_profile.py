@@ -476,5 +476,110 @@ class RequiredGateControllerTests(unittest.TestCase):
         partial["state"]="reconciled"
         self.assertEqual(m.bounded_output(partial,70,1,profile=p)["state"],"reconciled")
 
+
+def wrapper_config():
+    raw,policy,env=config()
+    module=raw["native_profile"]["gates"][0]
+    module["required"]=False
+    raw["native_profile"]["gates"].append(dict(
+        module,context="compile-and-test",required=True,
+        identity_format="module-success-wrapper-v1",
+        required_steps=["Require successful shared module verification"]))
+    policy["ordinary_policy"]["main"]["workflows"]["module-ci.yml"]["jobs"].append("compile-and-test")
+    return raw,policy,env
+
+
+class RequiredModuleWrapperTests(unittest.TestCase):
+    def setUp(self):
+        base=RequiredGateSetTests()
+        base.setUp()
+        self.f=base.f
+        self.raw,self.policy,self.env=wrapper_config()
+        self.profile=profile.load(self.raw,self.policy,self.env)
+        base.aux_job.update(name="compile-and-test",steps=[
+            {"name":name,"number":i,"status":"completed","conclusion":"success"}
+            for i,name in enumerate(("Set up job","Require successful shared module verification",
+                                     "Complete job"),1)])
+        base.aux_check["name"]="compile-and-test"
+        self.wrapper_job=base.aux_job
+        self.wrapper_check=base.aux_check
+        # Shape observed in the actual Progression wrapper job 145571674667.
+        self.wrapper_log=(
+            '2026-12-05T06:07:18.2963080Z ##[group]Run test "$MODULE_RESULT" = success\n'
+            '2026-12-05T06:07:18.2964005Z \x1b[36;1mtest "$MODULE_RESULT" = success\x1b[0m\n'
+            '2026-12-05T06:07:18.3380313Z   MODULE_RESULT: success\n').encode()
+
+    def observe(self):
+        return receipt.observe_bundle(self.f.api,self.f.row,profile=self.profile,
+            read_log=lambda jid:self.f.log if jid==40 else self.wrapper_log)
+
+    def test_required_wrapper_and_module_evidence_both_observed(self):
+        self.assertEqual(self.profile.required_checks,[{"context":"compile-and-test","integration_id":15368}])
+        self.assertEqual(self.profile.workflow_contexts,{CONTEXT,"compile-and-test"})
+        got=self.observe()
+        self.assertEqual([x["context"] for x in got["receipts"]],[CONTEXT,"compile-and-test"])
+        self.assertEqual({x["run_id"] for x in got["receipts"]},{20})
+        snap=receipt.live(self.f.api,self.f.row,profile=self.profile)
+        for items in (got["receipts"][:1],got["receipts"][1:],
+                      [got["receipts"][0],dict(got["receipts"][1],run_attempt=2)],
+                      [got["receipts"][0],dict(got["receipts"][1],check_suite_id=999)]):
+            with self.subTest(items=items),self.assertRaises(receipt.ReceiptStop):
+                receipt.validate_bundle(dict(got,receipts=items),snap,profile=self.profile)
+
+    def test_invalid_evidence_only_and_unpaired_wrapper_fail_closed(self):
+        for mutate in (
+            lambda gates:gates.pop(0),
+            lambda gates:gates.pop(),
+            lambda gates:gates[0].update(required=True),
+            lambda gates:gates[1].update(required=False),
+            lambda gates:gates[0].update(required=0),
+            lambda gates:gates[0].update(required_steps=STEPS[:3]),
+            lambda gates:gates[1].update(workflow_id=11),
+            lambda gates:gates[1].update(required_steps=["Arbitrary success"]),
+            lambda gates:gates[1].update(identity_format="checkout-v1"),
+        ):
+            bad=copy.deepcopy(self.raw)
+            mutate(bad["native_profile"]["gates"])
+            with self.subTest(gates=bad["native_profile"]["gates"]),self.assertRaises(ValueError):
+                profile.load(bad,self.policy,self.env)
+
+    def test_wrapper_success_log_and_exact_native_jobs_are_mandatory(self):
+        old=self.wrapper_log
+        for log in (b"",old.replace(b"MODULE_RESULT: success",b"MODULE_RESULT: failure"),
+                    old.replace(b'= success',b'= skipped'),
+                    old+old.splitlines()[-1]+b"\n"):
+            self.wrapper_log=log
+            with self.subTest(log=log),self.assertRaises(receipt.ReceiptStop):
+                self.observe()
+        self.wrapper_log=old
+        for obj,field,value in ((self.f.job,"conclusion","failure"),
+                                (self.wrapper_job,"conclusion","skipped"),
+                                (self.wrapper_check,"check_suite",{"id":99}),
+                                (self.wrapper_job,"run_attempt",2),
+                                (self.wrapper_check,"app",{"id":999})):
+            previous=obj[field]
+            obj[field]=value
+            with self.subTest(field=field,value=value),self.assertRaises(receipt.ReceiptStop):
+                self.observe()
+            obj[field]=previous
+        self.f.log=self.f.log.replace(self.f.tree.encode(),b"f"*40)
+        with self.assertRaises(receipt.ReceiptStop):
+            self.observe()
+
+    def test_native_baseline_keeps_wrapper_enforced_and_requires_both_receipts(self):
+        base=ConsumerControllerTests()
+        base.setUp()
+        base.cfg.update(self.raw)
+        self.policy["ledger_issue"]=12
+        rules=base.cfg["baseline"]["rules"][-1]["parameters"]
+        rules["required_status_checks"]=self.profile.required_checks
+        self.assertEqual(base.clean.validate_config(base.cfg,self.policy,profile=self.profile),base.cfg)
+        for checks in ([],[{"context":CONTEXT,"integration_id":15368}],
+                       self.profile.required_checks+[{"context":CONTEXT,"integration_id":15368}]):
+            bad=copy.deepcopy(base.cfg)
+            bad["baseline"]["rules"][-1]["parameters"]["required_status_checks"]=checks
+            with self.subTest(checks=checks),self.assertRaises(ValueError):
+                base.clean.validate_config(bad,self.policy,profile=self.profile)
+
 if __name__=="__main__":
     unittest.main()
