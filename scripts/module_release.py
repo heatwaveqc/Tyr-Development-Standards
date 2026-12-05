@@ -94,10 +94,11 @@ def select_stage(e, read=api, list_pages=pages):
             return matches[0].strip()
         require(prop("mod_id") == mod, "Committed mod ID mismatch")
         version = valid_version(prop("mod_version"))
-        listing = list_pages(f"repos/{repo}/actions/workflows/module-ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=100")
-        rows = [r for page in listing for r in page["workflow_runs"]]
-        require(listing and all(page["total_count"] == len(rows) for page in listing) and len({r["id"] for r in rows}) == len(rows), "Incomplete main CI inventory")
-        require(rows and all(r["head_sha"] == sha and r["head_branch"] == "main" and r["event"] == "push" and r["path"] == ".github/workflows/module-ci.yml" for r in rows), "No exact main module CI")
+        listing = list_pages(f"repos/{repo}/actions/workflows/module-ci.yml/runs?branch=main&head_sha={sha}&per_page=100")
+        all_rows = [r for page in listing for r in page["workflow_runs"]]
+        rows = [r for r in all_rows if r["event"] in ("push", "workflow_dispatch")]
+        require(listing and all(page["total_count"] == len(all_rows) for page in listing) and len({r["id"] for r in all_rows}) == len(all_rows), "Incomplete main CI inventory")
+        require(rows and all(r["head_sha"] == sha and r["head_branch"] == "main" and r["event"] in ("push", "workflow_dispatch") and r["path"] == ".github/workflows/module-ci.yml" for r in rows), "No exact main module CI")
         # Do not select an older green run if the newest exact-source run failed or is pending.
         latest = max(rows, key=lambda r: (r["created_at"], r["id"]))
         selected.update(VERSION=version, SOURCE_SHA=sha, CI_RUN_ID=str(latest["id"]))
@@ -118,7 +119,12 @@ def verify_main_ci(e, read):
     sha, run = e["SOURCE_SHA"], e["CI_RUN_ID"]
     require(read(f"repos/{repo}/git/ref/heads/main")["object"]["sha"] == sha, "Main moved; request fresh approval")
     r = read(f"repos/{repo}/actions/runs/{run}")
-    require(r["head_sha"] == sha and r["head_branch"] == "main" and r["event"] == "push" and r["path"] == ".github/workflows/module-ci.yml" and r["status"] == "completed" and r["conclusion"] == "success", "CI run must be successful main module CI for exact source")
+    require(r["head_sha"] == sha and r["head_branch"] == "main" and r["event"] in ("push","workflow_dispatch") and r["path"] == ".github/workflows/module-ci.yml" and r["status"] == "completed" and r["conclusion"] == "success", "CI run must be successful main module CI for exact source")
+    if r["event"]=="workflow_dispatch":
+        actor=r.get("actor",{})
+        require((actor.get("login"),actor.get("id")) in (("heatwaveqc",22598785),("github-actions[bot]",41898282))
+                and r.get("triggering_actor",{}).get("id")==actor["id"],
+                "Untrusted exact-main CI dispatch actor")
     pin = e["CI_PIN"]
     ref = f"heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@{pin}"
     require(any(w["path"] == ref and w["sha"] == pin for w in r.get("referenced_workflows", [])), "CI workflow pin mismatch")

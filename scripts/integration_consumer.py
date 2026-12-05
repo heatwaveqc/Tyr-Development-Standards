@@ -184,6 +184,12 @@ def main():
             # Revocation's existing output contains only bounded IDs, digests
             # and fixed state/stage codes; no raw grant or comment prose.
             require(isinstance(out,dict) and isinstance(out.get("state"),str),"invalid revoke result")
+        if operation=="execute" and env.get("GITHUB_OUTPUT"):
+            merged=(out.get("result") or {}).get("merge_commit") if out.get("state")=="integrated" else None
+            if merged is not None:
+                ordinary.sha(merged)
+                with open(env["GITHUB_OUTPUT"],"a",encoding="utf-8") as outputs:
+                    outputs.write("main_sha="+merged+"\n")
         line="Tyr local "+operation+": "+grants.canonical(out)
         print(line)
         with open(env["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:

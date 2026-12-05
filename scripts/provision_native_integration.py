@@ -62,6 +62,8 @@ def render(raw,policy,qa,settings,workflow_names,pin):
     caller=TEMPLATE.read_text(encoding="utf-8")
     for key,value in substitutions.items():
         caller=caller.replace("@@"+key+"@@",value)
+    if not (production.enabled(raw) and raw["production_policy"]["kind"]=="module"):
+        caller=caller.split("  main_ci:\n",1)[0]
     if "@@" in caller:
         raise ValueError("unresolved caller placeholder")
     def canonical(v):

@@ -101,6 +101,18 @@ class ReleaseTests(unittest.TestCase):
                    dict(total_count=1,jobs=[dict(name="module / verify",conclusion="success",steps=[dict(conclusion="skipped")])])]), self.assertRaises(ValueError):
             m.verify_ci(request())
 
+    def test_exact_main_dispatched_ci_requires_known_actor(self):
+        e=request()
+        run=dict(head_sha=SHA,head_branch="main",event="workflow_dispatch",path=".github/workflows/module-ci.yml",status="completed",conclusion="success",run_attempt=1,referenced_workflows=[dict(path=f"heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@{PIN}",sha=PIN)])
+        jobs=dict(total_count=1,jobs=[dict(name="module / verify",conclusion="success",steps=[dict(conclusion="success")])])
+        artifacts=dict(total_count=1,artifacts=[dict(name="module-ci-evidence-123-1",expired=False,size_in_bytes=10,id=789)])
+        for login,uid in [("github-actions[bot]",41898282),("heatwaveqc",22598785)]:
+            value=dict(run,actor=dict(login=login,id=uid),triggering_actor=dict(id=uid))
+            read=unittest.mock.Mock(side_effect=[dict(object=dict(sha=SHA)),value,jobs,artifacts])
+            self.assertEqual(m.verify_main_ci(e,read)["artifact_id"],789)
+        for value in [run,dict(run,actor=dict(login="other",id=1),triggering_actor=dict(id=1)),dict(run,actor=dict(login="github-actions[bot]",id=41898282),triggering_actor=dict(id=1))]:
+            with self.assertRaises(ValueError):m.verify_main_ci(e,unittest.mock.Mock(side_effect=[dict(object=dict(sha=SHA)),value]))
+
     def test_duplicate_version(self):
         with patch.object(m, "existing_release", return_value=[dict(draft=True)]), self.assertRaises(ValueError):
             m.require_new_version(REPO,"v"+VERSION)

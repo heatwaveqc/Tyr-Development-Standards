@@ -43,7 +43,7 @@ jobs:
                   raise ValueError("exactly one handoff required")
               x = json.loads(blocks[0])
               fields = {"schema","head","target","writer","depends_on","acceptance","scope"}
-              if not isinstance(x, dict) or set(x) != fields or type(x["schema"]) is not int or x["schema"] != 1:
+              if not isinstance(x, dict) or not fields <= set(x) <= fields | {"qa"} or type(x["schema"]) is not int or x["schema"] != 1:
                   raise ValueError("invalid handoff schema")
               if not isinstance(x["head"], str) or not SHA.fullmatch(x["head"]) or x["head"] != pr["head"]["sha"]:
                   raise ValueError("stale or invalid handoff head")
@@ -52,6 +52,8 @@ jobs:
               for k in ("writer", "acceptance", "scope"):
                   if not isinstance(x[k], str) or not x[k].strip() or len(x[k]) > 500:
                       raise ValueError("invalid " + k)
+              if "qa" in x and (not isinstance(x["qa"],list) or len(x["qa"])>20 or not all(isinstance(v,str) and 0<len(v)<=500 for v in x["qa"])):
+                  raise ValueError("invalid additional QA obligations")
               deps = x["depends_on"]
               if not isinstance(deps, list) or any(type(n) is not int or n <= 0 or n == pr["number"] for n in deps) or len(set(deps)) != len(deps):
                   raise ValueError("invalid dependency list")
