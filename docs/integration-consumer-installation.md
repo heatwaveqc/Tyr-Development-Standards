@@ -6,6 +6,12 @@ accepted immutable pin. No new App, PAT, cross-repository write access or
 external service. Non-Minecraft repositories and the neutral template are
 not activation targets.
 
+## Production eligibility transition (owner decision 2026-12-05)
+
+The [continuous integration contract](../workflows/continuous-integration.md) now requires risk-based default eligibility. The schema 1 exact-file, static QA-map, disjoint-only and advancement-disabled instructions below describe the currently pinned legacy implementation, not the desired production policy. Retain its enforced limits until #48 implements and verifies the compatible shared replacement and #103 coordinates immutable local adoption. Do not edit path lists or flags to simulate unsupported behavior, relax actual required contexts, or add credentials to work around CI. New production adoption should prioritize the replacement profile as soon as verified; retain existing exact-current automation during transition.
+
+Replacement acceptance: ordinary existing and newly created production paths are eligible without infrastructure edits; sensitive control paths remain excluded; clean same-file changes with documented semantic compatibility and exact CI are supported; actual conflicts and ambiguous paths hold; mechanical advancement preserves bounded authorization and proves current required CI; reusable QA profiles plus feature-specific additions retain coverage; one authoritative source produces any required legacy config projections; bounded known-infrastructure retry never retries uncertain writes or failed tests. Record regression tests, hosted native acceptance and immutable pin per consumer. Distinguish temporary legacy exclusions from genuine risk exceptions.
+
 ## Installation inputs and owners
 
 Start from current local AGENTS and live Standards governance. The local
