@@ -76,7 +76,7 @@ python3 scripts/provision_native_integration.py \
   --tooling-sha cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4 --output staged-native
 ```
 
-Initial reviewed adoption source: cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4. Config tooling_sha must match this pin; re-review a later pin before upgrading. Compare
+Historical initial adoption source: cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4 (superseded for consumer startup by the operation-specific correction under #103). Use the exact reviewed correction source SHA from the rollout ledger for new installations and upgrades; use that same SHA for the generator, all three reusable entry points, and config tooling_sha. The three single-job workflows are reusable-native-observe.yml (read-only), reusable-native-execute.yml (bounded native execution), and reusable-native-revoke.yml (revocation only). Each caller grants only its corresponding job permissions. No common write ceiling and no arbitrary operation input in the reusable entry points. The trusted pre-tooling guard checks the committed operation-to-workflow mapping and all three immutable pins before checkout. Preserve the #48 pilot and existing local required checks. Compare
 generated .github files with the consumer's existing files; integrate
 through its normal protected review. Do not overwrite unrelated queue,
 release, build or publication workflows. The generated caller binds local

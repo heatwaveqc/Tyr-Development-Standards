@@ -1,0 +1,90 @@
+name: Tyr repository-local observe
+on:
+  workflow_call:
+    inputs:
+      tooling_sha:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  observe:
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted caller
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: local
+      - name: Verify committed immutable caller pin before tooling checkout
+        env:
+          TOOLING_SHA: ${{ inputs.tooling_sha }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess
+          def require(ok):
+              if not ok:
+                  raise SystemExit("Tyr local HOLD stage=pre-tooling-pin")
+          pin=os.environ["TOOLING_SHA"]
+          repo=os.environ["GITHUB_REPOSITORY"]
+          revision=os.environ["GITHUB_SHA"]
+          allowed={"Tyr-Library","Tyr-Progression","Tyr-Economy","Tyr-Utilities",
+                   "Tyr-Prefab","Traders-Vengeance","Garden-of-Friendship",
+                   "Creatures-of-the-Night","Dreadlands","Tyr-Horror",
+                   "Too-Much-Magic-Modpack","Too-Much-Tech-Modpack","Too-Much-Chaos"}
+          require(repo in {"heatwaveqc/"+name for name in allowed}
+                  and re.fullmatch(r"[0-9a-f]{40}",pin)
+                  and re.fullmatch(r"[0-9a-f]{40}",revision)
+                  and os.environ["GITHUB_EVENT_NAME"] in
+                      ("issue_comment","workflow_run","workflow_dispatch","schedule"))
+          def git(*args):
+              return subprocess.check_output(["git","-C","local",*args],timeout=15)
+          require(git("rev-parse","HEAD").decode().strip()==revision)
+          def committed(name):
+              path=pathlib.Path("local")/name
+              require(path.resolve().is_relative_to(pathlib.Path("local").resolve()))
+              raw=path.read_bytes()
+              require(raw==git("show",revision+":"+name))
+              return raw.decode("utf-8")
+          cfg=json.loads(committed(".github/native-clean.json"))
+          policy=json.loads(committed(".github/integration-policy.json"))
+          default=policy["default_branch"]
+          caller=".github/workflows/native-clean.yml"
+          require(cfg["repository"]==policy["repository"]==repo
+                  and cfg["tooling_sha"]==pin and cfg["caller"]=="native-clean.yml"
+                  and str(cfg["native_profile"]["repository_id"])==os.environ["GITHUB_REPOSITORY_ID"]
+                  and os.environ["GITHUB_REF"]=="refs/heads/"+default
+                  and os.environ["GITHUB_WORKFLOW_REF"]==repo+"/"+caller+"@refs/heads/"+default)
+          workflow=committed(caller)
+          sections=workflow.split("\njobs:\n")
+          require(len(sections)==2)
+          blocks=re.split(r"(?m)^  ([A-Za-z0-9_-]+):$",sections[1])
+          operations=["observe","execute","revoke"]
+          require(blocks[0]=="" and blocks[1::2]==operations)
+          for operation, block in zip(operations,blocks[2::2]):
+              target="heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-"+operation+".yml@"+pin
+              require(re.findall(r"(?m)^    uses: (.+)$",block)==[target]
+                      and re.findall(r"(?m)^      tooling_sha: '([^']+)'$",block)==[pin]
+                      and not re.search(r"(?m)^      operation:",block))
+          PY
+      - name: Checkout immutable reviewed tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: heatwaveqc/Tyr-Development-Standards
+          ref: ${{ inputs.tooling_sha }}
+          persist-credentials: false
+          path: tooling
+      - name: Run repository-local observe
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TOOLING_SHA: ${{ inputs.tooling_sha }}
+          TYR_NATIVE_INTEGRATION_ENABLED: 'false'
+        run: python3 -B tooling/scripts/integration_consumer.py --local local --tooling-sha "$TOOLING_SHA" --operation observe
