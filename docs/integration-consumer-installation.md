@@ -63,7 +63,7 @@ Retain stricter local gates. Unsupported protection shapes remain manual.
 
 ## Deterministic generation
 
-From the immutable reviewed Standards tooling checkout, supply local
+Set `REVIEWED_TOOLING_SHA` to the exact correction source SHA recorded in #103, and check out that immutable revision. From that checkout, supply local
 reviewed config, full policy, QA map, settings Markdown and workflow names
 JSON (filename -> actual Actions workflow display name). The generator
 validates and writes only a NEW output directory; no GitHub API calls,
@@ -73,17 +73,17 @@ settings mutations, branch writes, builds or dispatches:
 python3 scripts/provision_native_integration.py \
   --config local-native.json --policy local-policy.json --qa local-qa.json \
   --settings-mirror local-settings.md --workflow-names workflow-names.json \
-  --tooling-sha cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4 --output staged-native
+  --tooling-sha "$REVIEWED_TOOLING_SHA" --output staged-native
 ```
 
-Initial reviewed adoption source: cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4. Config tooling_sha must match this pin; re-review a later pin before upgrading. Compare
+Historical initial adoption source: cdcb79e1dbd68929de0bd49c0c6af2f55e9be8f4 (superseded for consumer startup by the operation-specific correction under #103). Use the exact reviewed correction source SHA from the rollout ledger for new installations and upgrades; use that same SHA for the generator, all three reusable entry points, and config tooling_sha. The three single-job workflows are reusable-native-observe.yml (read-only), reusable-native-execute.yml (bounded native execution), and reusable-native-revoke.yml (revocation only). Each caller grants only its corresponding job permissions. No common write ceiling and no arbitrary operation input in the reusable entry points. The trusted pre-tooling guard checks the committed operation-to-workflow mapping and all three immutable pins before checkout. Preserve the #48 pilot and existing local required checks. Compare
 generated .github files with the consumer's existing files; integrate
 through its normal protected review. Do not overwrite unrelated queue,
 release, build or publication workflows. The generated caller binds local
 repository/default branch/issue IDs and workflow names to the immutable
-shared workflow and tooling SHA. The reusable workflow verifies committed
-caller/config pins before checking out executable tooling. Its three
-jobs have distinct permissions: observe read-only; execute contents,
+shared workflow and tooling SHA. Each reusable workflow verifies committed
+caller/config pins before checking out executable tooling. The three
+entry points have distinct permissions: observe read-only; execute contents,
 pull-requests and issues write plus actions/checks read; revoke issues
 write plus contents/actions read. No actions write or branch advancement.
 Only repository-local token, no secrets: inherit. One shared job

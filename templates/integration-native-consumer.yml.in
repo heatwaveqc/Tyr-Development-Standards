@@ -42,10 +42,9 @@ jobs:
     concurrency:
       group: tyr-native-integration-local
       cancel-in-progress: false
-    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-integration.yml@@@PIN@@
+    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-observe.yml@@@PIN@@
     with:
       tooling_sha: '@@PIN@@'
-      operation: observe
   execute:
     if: >-
       github.repository == '@@REPOSITORY@@' &&
@@ -70,10 +69,9 @@ jobs:
     concurrency:
       group: tyr-native-integration-local
       cancel-in-progress: false
-    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-integration.yml@@@PIN@@
+    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-execute.yml@@@PIN@@
     with:
       tooling_sha: '@@PIN@@'
-      operation: execute
   revoke:
     if: >-
       github.repository == '@@REPOSITORY@@' &&
@@ -92,7 +90,6 @@ jobs:
     concurrency:
       group: tyr-native-integration-local
       cancel-in-progress: false
-    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-integration.yml@@@PIN@@
+    uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-revoke.yml@@@PIN@@
     with:
       tooling_sha: '@@PIN@@'
-      operation: revoke

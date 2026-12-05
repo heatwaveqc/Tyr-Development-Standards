@@ -233,7 +233,9 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(a,provision.render(*args))
         caller=a[provision.CALLER]
         self.assertNotIn("@@",caller)
-        self.assertEqual(caller.count("reusable-native-integration.yml@"+PIN),3)
+        for operation in consumer.OPERATIONS:
+            self.assertEqual(caller.count("reusable-native-"+operation+".yml@"+PIN),1)
+        self.assertNotIn("reusable-native-integration.yml",caller)
         self.assertEqual(caller.count("tooling_sha: '"+PIN+"'"),3)
         self.assertEqual(caller.count("group: tyr-native-integration-local"),3)
         self.assertEqual(caller.count("github.event.issue.id == 8765432"),3)
@@ -248,15 +250,52 @@ class ProvisionTests(unittest.TestCase):
             provision.render(cfg,policy,{},settings(),{"module-ci.yml":"Module CI"},"2"*40)
 
     def test_reusable_workflow_capabilities_are_separate_and_pinned(self):
-        text=(ROOT/".github/workflows/reusable-native-integration.yml").read_text()
-        observe,execute,revoke=text.split("  observe:",1)[1].split("  execute:",1)[0],text.split("  execute:",1)[1].split("  revoke:",1)[0],text.split("  revoke:",1)[1]
-        self.assertNotIn(": write",observe)
-        self.assertNotIn("actions: write",execute)
-        self.assertNotIn("pull-requests: write",revoke)
-        self.assertNotIn("contents: write",revoke)
-        self.assertEqual(text.count("persist-credentials: false"),6)
-        self.assertEqual(text.count("actions/checkout@11d5960a326750d5838078e36cf38b85af677262"),6)
-        self.assertEqual(text.count("repository: heatwaveqc/Tyr-Development-Standards"),3)
+        import re
+        f,cfg,policy,env,event=setup()
+        cfg["mode"]="shadow"
+        caller=provision.render(cfg,policy,{},settings(),{"module-ci.yml":"Module CI"},PIN)[provision.CALLER]
+        expected={
+            "observe":{"contents":"read","actions":"read","checks":"read","pull-requests":"read","issues":"read"},
+            "execute":{"contents":"write","actions":"read","checks":"read","pull-requests":"write","issues":"write"},
+            "revoke":{"contents":"read","actions":"read","issues":"write"},
+        }
+        def jobs(text):
+            parts=re.split(r"(?m)^  ([A-Za-z0-9_-]+):$",text.split("\njobs:\n",1)[1])
+            return dict(zip(parts[1::2],parts[2::2]))
+        def permissions(block):
+            match=re.search(r"(?m)^    permissions:\n((?:      [a-z-]+: (?:read|write)\n)+)",block)
+            self.assertIsNotNone(match)
+            pairs=re.findall(r"(?m)^      ([a-z-]+): (read|write)$",match.group(1))
+            self.assertEqual(len(pairs),len(dict(pairs)))
+            return dict(pairs)
+        def check(operation,caller_job,reusable):
+            self.assertIn("\npermissions: {}\njobs:",reusable)
+            self.assertEqual(set(jobs(reusable)),{operation})
+            self.assertNotIn("inputs.operation",reusable)
+            self.assertNotIn("secrets: inherit",caller_job)
+            callee=jobs(reusable)[operation]
+            self.assertEqual(permissions(caller_job),expected[operation])
+            self.assertEqual(permissions(callee),expected[operation])
+            self.assertEqual(re.findall(r"(?m)^    uses: (.+)$",caller_job),[
+                "heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-"+operation+".yml@"+PIN])
+            self.assertEqual(re.findall(r"(?m)^      tooling_sha: '([^']+)'$",caller_job),[PIN])
+            self.assertEqual(callee.count("persist-credentials: false"),2)
+            self.assertEqual(callee.count("actions/checkout@11d5960a326750d5838078e36cf38b85af677262"),2)
+            self.assertEqual(callee.count("repository: heatwaveqc/Tyr-Development-Standards"),1)
+            self.assertIn("--operation "+operation,callee)
+        self.assertEqual(set(jobs(caller)),set(expected))
+        for operation in consumer.OPERATIONS:
+            with self.subTest(operation=operation):
+                block=jobs(caller)[operation]
+                reusable=(ROOT/(".github/workflows/reusable-native-"+operation+".yml")).read_text()
+                check(operation,block,reusable)
+                with self.assertRaises(AssertionError):
+                    check(operation,block,reusable.replace("actions: read","actions: write",1))
+                with self.assertRaises(AssertionError):
+                    check(operation,block.replace(PIN,"2"*40,1),reusable)
+                wrong=next(op for op in consumer.OPERATIONS if op!=operation)
+                with self.assertRaises(AssertionError):
+                    check(operation,block.replace("reusable-native-"+operation+".yml","reusable-native-"+wrong+".yml"),reusable)
 
 class CommittedStartupTests(unittest.TestCase):
     def test_verified_local_inputs_and_exact_tooling_checkout(self):
@@ -304,8 +343,10 @@ class PreToolingGuardTests(unittest.TestCase):
         import os
         import subprocess
         import tempfile
-        text=(ROOT/".github/workflows/reusable-native-integration.yml").read_text()
-        guards=text.split("          python3 - <<'PY'\n")[1:]
+        guards=[]
+        for operation in consumer.OPERATIONS:
+            text=(ROOT/(".github/workflows/reusable-native-"+operation+".yml")).read_text()
+            guards.extend(text.split("          python3 - <<'PY'\n")[1:])
         self.assertEqual(len(guards),3)
         scripts=["\n".join(line[10:] for line in g.split("          PY\n",1)[0].splitlines())
                  for g in guards]
@@ -337,6 +378,17 @@ class PreToolingGuardTests(unittest.TestCase):
             self.assertNotEqual(guard(GITHUB_REF="refs/pull/7/merge"),0)
             (local/provision.CALLER).write_text(files[provision.CALLER]+"# dirty\n")
             self.assertNotEqual(guard(),0)
+            def committed_guard(caller):
+                (local/provision.CALLER).write_text(caller)
+                git("add",".")
+                git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","caller mutation")
+                runenv["GITHUB_SHA"]=git("rev-parse","HEAD")
+                return guard()
+            original=files[provision.CALLER]
+            self.assertNotEqual(committed_guard(original.replace("reusable-native-observe.yml","reusable-native-execute.yml",1)),0)
+            self.assertNotEqual(committed_guard(original.replace("reusable-native-revoke.yml@"+PIN,"reusable-native-revoke.yml@"+"2"*40,1)),0)
+            self.assertNotEqual(committed_guard(original.replace("tooling_sha: '"+PIN+"'","tooling_sha: '"+("2"*40)+"'",1)),0)
+            self.assertEqual(committed_guard(original),0)
 
     def test_control_path_and_bounded_hold_diagnostics(self):
         f,cfg,policy,env,event=setup()
