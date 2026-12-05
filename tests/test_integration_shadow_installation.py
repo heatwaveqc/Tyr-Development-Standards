@@ -69,7 +69,7 @@ class ShadowInstallationTests(unittest.TestCase):
         self.assertIn("tyr-integration-execute:v1 ",native_job)
         self.assertIn("TYR_NATIVE_INTEGRATION_ENABLED: 'true'",native_job)
         self.assertEqual(set(re.findall(r"(?m)^      ([a-z-]+): write$",native_job)),
-                         {"contents","pull-requests","issues","actions"})
+                         ({"contents","pull-requests","issues"} if cfg["schema"]==2 else {"contents","pull-requests","issues","actions"}))
         self.assertIn("checks: read",native_job)
         self.assertIn("tooling/scripts/integration_native_clean.py",native_job)
         self.assertIn("--settings-mirror local/docs/repository-settings.md",native_job)
