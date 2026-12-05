@@ -36,7 +36,7 @@ def load(path):
     q=p["ordinary_policy"]
     require(isinstance(q,dict) and set(q)<=set(p["candidate_targets"]),"ordinary policy targets")
     for v in q.values():
-        require(isinstance(v,dict) and set(v)=={"paths","workflows"} and unique_strings(v["paths"]) and isinstance(v["workflows"],dict) and v["workflows"],"ordinary scope")
+        require(isinstance(v,dict) and (set(v)=={"paths","workflows"} and unique_strings(v["paths"]) or set(v)=={"scope","workflows"} and v["scope"]=="production-v1") and isinstance(v["workflows"],dict) and v["workflows"],"ordinary scope")
         for name,w in v["workflows"].items():
             require(FILE.fullmatch(name) and isinstance(w,dict) and set(w)=={"blob","jobs","allowed_skipped"} and isinstance(w["blob"],str) and SHA.fullmatch(w["blob"]) and unique_strings(w["jobs"]) and isinstance(w["allowed_skipped"],list) and (not w["allowed_skipped"] or unique_strings(w["allowed_skipped"])) and not set(w["jobs"])&set(w["allowed_skipped"]),"ordinary workflow coverage")
     return p

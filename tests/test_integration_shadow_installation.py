@@ -33,8 +33,13 @@ class ShadowInstallationTests(unittest.TestCase):
         self.assertIn('mirror_path,Path(__file__).resolve()',Path(shadow.__file__).read_text())
         self.assertIn('clean.config_from_mirror(cfg,policy,mirror_path.read_text(encoding="utf-8"))',
                       Path(shadow.__file__).read_text())
-        self.assertEqual(cfg["allowed_paths"],["docs/integration-shadow-pilot.md"])
-        self.assertEqual(cfg["allowed_paths"],policy["ordinary_policy"]["main"]["paths"])
+        if cfg["schema"]==2:
+            self.assertNotIn("allowed_paths",cfg)
+            self.assertEqual(cfg["production_policy"],{"schema":1,"kind":"standards","excluded_paths":[]})
+            self.assertEqual(policy["ordinary_policy"]["main"]["scope"],"production-v1")
+        else:
+            self.assertEqual(cfg["allowed_paths"],["docs/integration-shadow-pilot.md"])
+            self.assertEqual(cfg["allowed_paths"],policy["ordinary_policy"]["main"]["paths"])
         self.assertEqual(cfg["ledger"]["issue_number"],policy["ledger_issue"])
         self.assertIn("ref: '"+cfg["tooling_sha"]+"'",caller)
         self.assertEqual(cfg["candidate_workflow_blob"],
@@ -47,7 +52,7 @@ class ShadowInstallationTests(unittest.TestCase):
         self.assertIn("startsWith(github.event.comment.body, 'tyr-integration-refresh:v1 ')",caller)
         self.assertIn("workflows: [Standards required validation]",caller)
         self.assertIn("workflow_dispatch:",caller)
-        self.assertIn("cron: '17,47 * * * *'",caller)
+        self.assertIn("cron: '"+("17 7 * * *" if cfg["schema"]==2 else "17,47 * * * *")+"'",caller)
         revocation=(ROOT/".github/workflows/grant-revocation.yml").read_text()
         self.assertIn("cron: '5,35 * * * *'",revocation)
         self.assertNotIn("tyr-integration-refresh:v1 ",revocation)
@@ -84,7 +89,7 @@ class ShadowInstallationTests(unittest.TestCase):
             self.assertIn("cancel-in-progress: false",job)
             self.assertNotIn("github.event.pull_request.head",job)
             self.assertNotIn("github.event.workflow_run.head_sha",job)
-        self.assertEqual(json.loads((ROOT/".github/integration-qa.json").read_text()),{"#48":[]})
+        self.assertEqual(json.loads((ROOT/".github/integration-qa.json").read_text()),{} if cfg["schema"]==2 else {"#48":[]})
     def test_diagnostic_failure_is_sanitized(self):
         rows=[]
         self.assertIsNone(shadow.summary_probe(rows,"Access",Mock(side_effect=ValueError("secret"))))

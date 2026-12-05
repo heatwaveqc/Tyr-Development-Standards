@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import re
+import integration_production as production
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -105,11 +106,11 @@ def validate_config(cfg, policy,*,profile=None):
     target=profile.target if profile else TARGET
     default=profile.default_branch if profile else TARGET
     fields = {"schema","mode","repository","target","tooling_sha","caller",
-              "candidate_workflow_blob","allowed_paths","integrator_ids","authorization",
+              "candidate_workflow_blob","integrator_ids","authorization",
               "baseline","ledger"}
-    require(isinstance(cfg,dict) and fields <= set(cfg) <= fields | {"allow_clean_advance","native_profile"} and type(cfg.get("allow_clean_advance",False)) is bool
+    require(isinstance(cfg,dict) and fields <= set(cfg) <= fields | {"allow_clean_advance","native_profile","allowed_paths","production_policy"} and type(cfg.get("allow_clean_advance",False)) is bool
             and type(cfg["schema"]) is int
-            and cfg["schema"]==1 and cfg["mode"] in ("shadow","native")
+            and cfg["schema"] in (1,2) and cfg["mode"] in ("shadow","native")
             and cfg["repository"]==policy["repository"]==repo
             and cfg["target"]==target and policy["default_branch"]==default
             and target in policy["targets"] and ("native_profile" in cfg)==(profile is not None), "unsupported native singleton config")
@@ -120,12 +121,17 @@ def validate_config(cfg, policy,*,profile=None):
     require(existing.unique_ids(cfg["integrator_ids"]), "invalid integrator allowlist")
     grants.validate_config(cfg["authorization"])
     require(cfg["authorization"]["mode"]=="issue-comment", "trusted issue grant required")
-    require(isinstance(cfg["allowed_paths"],list) and bool(cfg["allowed_paths"])
-            and all(isinstance(p,str) and p and not p.startswith("/") and
-                    not any(x in p for x in ("*","?","[","\\"))
-                    and all(x not in ("",".","..") for x in p.split("/"))
-                    for p in cfg["allowed_paths"])
-            and len(set(cfg["allowed_paths"]))==len(cfg["allowed_paths"]), "invalid path scope")
+    if production.enabled(cfg):
+        production.validate(cfg)
+        require("allowed_paths" not in cfg,"production uses central risk rules")
+    else:
+        require("production_policy" not in cfg,"legacy config cannot declare production policy")
+        require(isinstance(cfg["allowed_paths"],list) and bool(cfg["allowed_paths"])
+                and all(isinstance(p,str) and p and not p.startswith("/") and
+                        not any(x in p for x in ("*","?","[","\\"))
+                        and all(x not in ("",".","..") for x in p.split("/"))
+                        for p in cfg["allowed_paths"])
+                and len(set(cfg["allowed_paths"]))==len(cfg["allowed_paths"]), "invalid path scope")
     verify_baseline_shape(cfg["baseline"],profile=profile)
     l=cfg["ledger"]
     require(isinstance(l,dict) and set(l)=={"issue_number","issue_id","writer_id","app_ids"}
@@ -142,10 +148,11 @@ def validate_config(cfg, policy,*,profile=None):
                 and l["issue_id"]==cfg["authorization"]["issue_id"]!=6771650296
                 and PILOT_LEDGER_WRITER not in cfg["integrator_ids"],
                 "consumer native authority mismatch")
-        require(all(p!="docs/repository-settings.md" and
-                    not any(p==prefix or p.startswith(prefix) for prefix in existing.RESTRICTED)
-                    for p in cfg["allowed_paths"]),
-                "consumer control/infrastructure paths excluded")
+        if not production.enabled(cfg):
+            require(all(p!="docs/repository-settings.md" and
+                        not any(p==prefix or p.startswith(prefix) for prefix in existing.RESTRICTED)
+                        for p in cfg["allowed_paths"]),
+                    "consumer control/infrastructure paths excluded")
     return cfg
 
 def config_from_mirror(cfg,policy,markdown=None,*,profile=None):
@@ -270,7 +277,11 @@ def baseline_changes(api,head,base):
 
 def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False,observe_only=False,profile=None):
     target=profile.target if profile else TARGET
-    existing.validate_paths(row,cfg["allowed_paths"])
+    if production.enabled(cfg):
+        production.validate_paths(row,cfg)
+        production.validate_modes(api,row)
+    else:
+        existing.validate_paths(row,cfg["allowed_paths"])
     pr=(existing.live_candidate(api,row,policy,handoff_check) if handoff_check is not None
         else existing.live_candidate(api,row,policy))
     own=pr_paths(api,pr)
@@ -290,10 +301,13 @@ def eligible(api,row,policy,cfg,handoff_check=None,*,negative_observation=False,
         other=api.get("/pulls/"+str(n))
         require(other["state"]=="open" and other["base"]["ref"]==target
                 and other["head"]["sha"]==p["head"]["sha"],"queued PR changed")
-        require(not overlaps(own,pr_paths(api,other)), "overlapping queued paths")
+        other_paths=pr_paths(api,other)
+        if not production.enabled(cfg):
+            require(not overlaps(own,other_paths), "overlapping queued paths")
     require(found,"selected PR absent from open inventory")
     changed,ancestor=baseline_changes(api,row["head"],row["candidate"]["base"])
-    require(not overlaps(own,changed),"overlapping intervening target changes")
+    if not production.enabled(cfg):
+        require(not overlaps(own,changed),"overlapping intervening target changes")
     # Initial pilot does not rewrite/advance the reviewed head. An explicit
     # mechanical refresh grant and native reconciliation are a later slice.
     require(ancestor==row["candidate"]["base"],"clean baseline advance requires refresh/review")
@@ -369,7 +383,8 @@ def consumer_reason(reason):
                   "target moved during inventory; no exact candidate",
                   "base snapshot stale; no verified current prospective merge"):
         return "stale"
-    if reason in ("unapproved or incomplete changed paths","infrastructure paths excluded from pilot"):
+    if reason in ("unapproved or incomplete changed paths","infrastructure paths excluded from pilot",
+                  "sensitive production change requires integrator","incomplete production path evidence"):
         return "path-scope"
     if reason in ("effective native rules differ from reviewed baseline","known repository/protection drift",
                   "visible native settings contradict verified baseline"):
@@ -390,7 +405,8 @@ CONSUMER_REASON_CODES=frozenset({"authorization","file-overlap","stale","path-sc
                                 "protection","dependency","native-mergeability","qa","consumed",
                                 "ci","evidence-hold"})
 
-SAFE_REASONS={"overlapping queued paths","overlapping intervening target changes",
+SAFE_REASONS={"sensitive production change requires integrator","incomplete production path evidence",
+              "incomplete production tree evidence","unsupported production file mode","overlapping queued paths","overlapping intervening target changes",
               "clean baseline advance requires refresh/review","native mergeability requires attention",
               "other head CI pending or failed","effective native rules differ from reviewed baseline",
               "visible native settings contradict verified baseline","known repository/protection drift",
@@ -622,7 +638,7 @@ def run_once(api,policy,cfg,read_log,*,qa,run_id,run_attempt,writer=None,trust=N
                 result["reason_code"]="consumed"
             continue
         issue=row["handoff"]["acceptance"]
-        obligations=qa.get(issue)
+        obligations=production.obligations(row,cfg) if production.enabled(cfg) else qa.get(issue)
         if not isinstance(obligations,list) or len(obligations)>50 or not all(
                 isinstance(x,str) and 0<len(x)<=500 for x in obligations):
             result.update(state="blocked",reason="explicit QA obligations missing")
@@ -944,6 +960,8 @@ def trusted(api,cfg,env,event,*,clock=utc,observe_only=False,profile=None,schedu
     repo_name=profile.repository if profile else REPO
     default=profile.default_branch if profile else TARGET
     scope={"profile":profile} if profile else {}
+    if production.enabled(cfg) and profile is None:
+        schedule="17 7 * * *"
     trust_require(env.get("GITHUB_REPOSITORY")==repo_name and env.get("GITHUB_REF")=="refs/heads/"+default
                   and env.get("GITHUB_WORKFLOW_REF")==repo_name+"/.github/workflows/"+cfg["caller"]+"@refs/heads/"+default
                   and isinstance(env.get("GITHUB_SHA"),str)
@@ -955,7 +973,7 @@ def trusted(api,cfg,env,event,*,clock=utc,observe_only=False,profile=None,schedu
     trust_require(kind in ("schedule","workflow_dispatch","workflow_run","issue_comment"),"trust-trigger")
     trust_require(isinstance(event,dict),"trust-payload")
     if kind=="schedule":
-        scheduled_trust(api,cfg,env,event,**(dict(scope,schedule=schedule) if profile else {}))
+        scheduled_trust(api,cfg,env,event,**(dict(scope,schedule=schedule) if profile or production.enabled(cfg) else {}))
         # Recheck main after the metadata reads.
         trust_require(api.get("/git/ref/heads/"+quote(default,safe="/"))["object"]["sha"]==env["GITHUB_SHA"],
                       "trust-live-main")
@@ -998,7 +1016,7 @@ def native_opt_in(cfg,env,*,profile=None):
                 and cfg["integrator_ids"]==[22598785]
                 and cfg["authorization"]=={"mode":"issue-comment","issue_number":48,
                                           "issue_id":6771650296,"allowed_app_ids":[None,1144995]}
-                and cfg["allowed_paths"]==["docs/integration-shadow-pilot.md"]
+                and (production.enabled(cfg) or cfg["allowed_paths"]==["docs/integration-shadow-pilot.md"])
                 and cfg["caller"]=="native-clean.yml" and cfg.get("allow_clean_advance") is False,
                 "native pilot scope/identity mismatch")
     return enabled

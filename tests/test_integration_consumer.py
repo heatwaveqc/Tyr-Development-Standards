@@ -324,7 +324,7 @@ class CommittedStartupTests(unittest.TestCase):
             for name,content in files.items():
                 p=local/name
                 p.parent.mkdir(parents=True,exist_ok=True)
-                p.write_text(content)
+                p.write_text(content,newline="\n")
             env["GITHUB_SHA"]=commit(local)
             raw,loaded,profile,effective,qa,md=consumer.local_inputs(local,tooling,pin,env)
             self.assertEqual(profile.repository,REPO)
@@ -360,7 +360,7 @@ class PreToolingGuardTests(unittest.TestCase):
             for name,content in files.items():
                 p=local/name
                 p.parent.mkdir(parents=True,exist_ok=True)
-                p.write_text(content)
+                p.write_text(content,newline="\n")
             def git(*args):
                 return subprocess.check_output(["git","-C",str(local),*args],stderr=subprocess.DEVNULL).decode().strip()
             git("init")
@@ -379,7 +379,7 @@ class PreToolingGuardTests(unittest.TestCase):
             (local/provision.CALLER).write_text(files[provision.CALLER]+"# dirty\n")
             self.assertNotEqual(guard(),0)
             def committed_guard(caller):
-                (local/provision.CALLER).write_text(caller)
+                (local/provision.CALLER).write_text(caller,newline="\n")
                 git("add",".")
                 git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","caller mutation")
                 runenv["GITHUB_SHA"]=git("rev-parse","HEAD")

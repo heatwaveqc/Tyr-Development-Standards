@@ -19,6 +19,7 @@ import integration_native_clean as clean
 import integration_native_profile as profiles
 import integration_ordinary_receipt as ordinary
 import integration_policy
+import integration_production as production
 import integration_queue as queue
 import repository_settings_mirror as mirror
 from integration_shadow_report import read_native_log
@@ -44,7 +45,10 @@ def local_inputs(local,tooling,pin,env):
     ordinary.sha(pin)
     require(revision(local)==current and revision(tooling)==pin,
             "untrusted checkout")
-    for name in INPUTS:
+    existing.verify_trusted_input(local/INPUTS[0],current)
+    preliminary=mirror.decode((local/INPUTS[0]).read_text(encoding="utf-8"))
+    names=tuple(n for n in INPUTS if not (production.enabled(preliminary) and n==INPUTS[2]))
+    for name in names:
         p=local/name
         require(p.resolve().is_relative_to(local.resolve()),"untrusted local path")
         existing.verify_trusted_input(p,current)
@@ -55,7 +59,7 @@ def local_inputs(local,tooling,pin,env):
     profile=profiles.load(raw,policy,env)
     text=(local/INPUTS[3]).read_text(encoding="utf-8")
     cfg=clean.config_from_mirror(raw,policy,text,profile=profile)
-    qa=mirror.decode((local/INPUTS[2]).read_text(encoding="utf-8"))
+    qa={} if production.enabled(cfg) else mirror.decode((local/INPUTS[2]).read_text(encoding="utf-8"))
     require(isinstance(qa,dict),"invalid QA map")
     return raw,policy,profile,cfg,qa,text
 

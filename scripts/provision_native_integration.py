@@ -12,6 +12,7 @@ import tempfile
 import integration_native_profile as profiles
 import integration_native_clean as clean
 import integration_policy
+import integration_production as production
 import repository_settings_mirror as mirror
 from provision_module_workflows import write_bundle
 
@@ -65,8 +66,11 @@ def render(raw,policy,qa,settings,workflow_names,pin):
         raise ValueError("unresolved caller placeholder")
     def canonical(v):
         return json.dumps(v,indent=2,sort_keys=True,ensure_ascii=True)+"\n"
-    return {CALLER:caller,".github/native-clean.json":canonical(raw),
-            ".github/integration-policy.json":canonical(policy),".github/integration-qa.json":canonical(qa)}
+    bundle={CALLER:caller,".github/native-clean.json":canonical(raw),
+            ".github/integration-policy.json":canonical(policy)}
+    if not production.enabled(raw):
+        bundle[".github/integration-qa.json"]=canonical(qa)
+    return bundle
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
