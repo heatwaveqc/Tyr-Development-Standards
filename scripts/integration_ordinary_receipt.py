@@ -280,8 +280,10 @@ def job(api, snap, run, *, conclusion="success",profile=None):
                         and names[name].get("conclusion")=="failure" for name in expected[prefix:]),
                     "consumer exact failed validation not observed")
         else:
-            require(all(s.get("status")=="completed" and s.get("conclusion")=="success" for s in steps),
+            require(all(s.get("status")=="completed" and (s.get("conclusion")=="success"
+                        or s.get("conclusion")=="skipped" and s["name"] in profile.allowed_skipped_steps) for s in steps),
                     "consumer CI step not successful")
+            require(all(names[n].get("conclusion")=="success" for n in expected),"mandatory step skipped")
         return jid
     changed = any(p.startswith("libraries/tyr-library/") or p=="libraries/tyr-library"
                   or p==".github/workflows/tyr-library.yml" for p in snap["paths"])

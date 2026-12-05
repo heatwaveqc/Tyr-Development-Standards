@@ -13,6 +13,7 @@ import integration_native_profile as profiles
 import integration_native_clean as clean
 import integration_policy
 import integration_production as production
+import integration_target as targets
 import repository_settings_mirror as mirror
 from provision_module_workflows import write_bundle
 
@@ -21,7 +22,12 @@ CALLER=".github/workflows/native-clean.yml"
 
 def render(raw,policy,qa,settings,workflow_names,pin):
     clean.ordinary.sha(pin)
-    if raw.get("tooling_sha")!=pin or raw.get("caller")!="native-clean.yml":
+    key=targets.key_for(raw.get("caller"),raw.get("repository"))
+    inputs=targets.paths(key,raw["repository"])
+    caller_path=inputs[4]
+    if key and (raw["target"]!=targets.KEYS[key] or raw.get("production_policy",{}).get("kind")!="pack"):
+        raise ValueError("target profile mismatch")
+    if raw.get("tooling_sha")!=pin:
         raise ValueError("immutable config/caller pin mismatch")
     if raw.get("mode") not in ("shadow","native"):
         raise ValueError("invalid local mode")
@@ -30,7 +36,7 @@ def render(raw,policy,qa,settings,workflow_names,pin):
     env={"GITHUB_REPOSITORY":repo,
          "GITHUB_REPOSITORY_ID":str(raw["native_profile"]["repository_id"]),
          "GITHUB_REF":"refs/heads/"+default,
-         "GITHUB_WORKFLOW_REF":repo+"/"+CALLER+"@refs/heads/"+default}
+         "GITHUB_WORKFLOW_REF":repo+"/"+caller_path+"@refs/heads/"+default}
     profile=profiles.load(raw,policy,env)
     # Validate the full existing policy schema using its canonical parser.
     with tempfile.TemporaryDirectory() as d:
@@ -60,18 +66,20 @@ def render(raw,policy,qa,settings,workflow_names,pin):
     # Repo/branch strings are embedded in expressions. Profile validation
     # already restricts them to literal-safe identifiers.
     caller=TEMPLATE.read_text(encoding="utf-8")
-    for key,value in substitutions.items():
-        caller=caller.replace("@@"+key+"@@",value)
+    for token,value in substitutions.items():
+        caller=caller.replace("@@"+token+"@@",value)
     if not (production.enabled(raw) and raw["production_policy"]["kind"]=="module"):
         caller=caller.split("  main_ci:\n",1)[0]
+    if key:
+        caller=caller.replace("      tooling_sha: ","      profile_key: '"+key+"'\n      tooling_sha: ")
+        caller=caller.replace("group: tyr-native-integration-local","group: tyr-native-integration-"+key)
     if "@@" in caller:
         raise ValueError("unresolved caller placeholder")
     def canonical(v):
         return json.dumps(v,indent=2,sort_keys=True,ensure_ascii=True)+"\n"
-    bundle={CALLER:caller,".github/native-clean.json":canonical(raw),
-            ".github/integration-policy.json":canonical(policy)}
+    bundle={caller_path:caller,inputs[0]:canonical(raw),inputs[1]:canonical(policy)}
     if not production.enabled(raw):
-        bundle[".github/integration-qa.json"]=canonical(qa)
+        bundle[inputs[2]]=canonical(qa)
     return bundle
 
 def main():

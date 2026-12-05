@@ -2,6 +2,10 @@ name: Tyr repository-local revoke
 on:
   workflow_call:
     inputs:
+      profile_key:
+        type: string
+        required: false
+        default: ''
       tooling_sha:
         type: string
         required: true
@@ -24,6 +28,7 @@ jobs:
       - name: Verify committed immutable caller pin before tooling checkout
         env:
           TOOLING_SHA: ${{ inputs.tooling_sha }}
+          TYR_PROFILE_KEY: ${{ inputs.profile_key }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -52,12 +57,15 @@ jobs:
               raw=path.read_bytes()
               require(raw==git("show",revision+":"+name))
               return raw.decode("utf-8")
-          cfg=json.loads(committed(".github/native-clean.json"))
-          policy=json.loads(committed(".github/integration-policy.json"))
+          key=os.environ.get("TYR_PROFILE_KEY", "")
+          require(not key or (repo=="heatwaveqc/Too-Much-Magic-Modpack" and key in ("main","integration","progression","art")))
+          suffix="-"+key if key else ""
+          cfg=json.loads(committed(".github/native-clean"+suffix+".json"))
+          policy=json.loads(committed(".github/integration-policy"+suffix+".json"))
           default=policy["default_branch"]
-          caller=".github/workflows/native-clean.yml"
+          caller=".github/workflows/native-clean"+suffix+".yml"
           require(cfg["repository"]==policy["repository"]==repo
-                  and cfg["tooling_sha"]==pin and cfg["caller"]=="native-clean.yml"
+                  and cfg["tooling_sha"]==pin and cfg["caller"]=="native-clean"+suffix+".yml"
                   and str(cfg["native_profile"]["repository_id"])==os.environ["GITHUB_REPOSITORY_ID"]
                   and os.environ["GITHUB_REF"]=="refs/heads/"+default
                   and os.environ["GITHUB_WORKFLOW_REF"]==repo+"/"+caller+"@refs/heads/"+default)
@@ -72,7 +80,8 @@ jobs:
               target="heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-"+operation+".yml@"+pin
               require(re.findall(r"(?m)^    uses: (.+)$",block)==[target]
                       and re.findall(r"(?m)^      tooling_sha: '([^']+)'$",block)==[pin]
-                      and not re.search(r"(?m)^      operation:",block))
+                      and not re.search(r"(?m)^      operation:",block)
+                      and re.findall(r"(?m)^      profile_key: '([^']+)'$",block)==([key] if key else []))
           if extra:
               block=blocks[-1]
               target="heatwaveqc/Tyr-Development-Standards/.github/workflows/reusable-native-main-ci.yml@"+pin
@@ -92,5 +101,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TOOLING_SHA: ${{ inputs.tooling_sha }}
+          TYR_PROFILE_KEY: ${{ inputs.profile_key }}
           TYR_NATIVE_INTEGRATION_ENABLED: 'false'
         run: python3 -B tooling/scripts/integration_consumer.py --local local --tooling-sha "$TOOLING_SHA" --operation revoke
