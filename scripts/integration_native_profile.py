@@ -22,7 +22,11 @@ ACTIONS_BOT=41898282
 PROFILE_FIELDS={"repository_id","gates"}
 GATE_FIELDS={"workflow","workflow_id","workflow_blob","context","app_id",
              "required_steps","identity_format"}
-IDENTITY_FORMATS={"candidate-v1","module-commit-v1","checkout-v1"}
+WRAPPER_FORMAT="module-success-wrapper-v1"
+WRAPPER_CONTEXT="compile-and-test"
+MODULE_CONTEXT="module / verify"
+WRAPPER_STEP="Require successful shared module verification"
+IDENTITY_FORMATS={"candidate-v1","module-commit-v1","checkout-v1",WRAPPER_FORMAT}
 MAX_GATES=16
 
 def require(ok,reason):
@@ -53,6 +57,7 @@ class Gate:
     app_id:int
     required_steps:tuple
     identity_format:str
+    required:bool=True
 
 @dataclass(frozen=True)
 class Profile:
@@ -105,7 +110,7 @@ class Profile:
 
     @property
     def required_checks(self):
-        return [{"context":g.context,"integration_id":g.app_id} for g in self.gates]
+        return [{"context":g.context,"integration_id":g.app_id} for g in self.gates if g.required]
 
     @property
     def root(self):
@@ -158,7 +163,9 @@ def load(raw,policy,env):
     ids={}
     contexts=set()
     for g in entries:
-        require(isinstance(g,dict) and set(g)==GATE_FIELDS,"gate fields")
+        require(isinstance(g,dict) and GATE_FIELDS<=set(g)<=GATE_FIELDS|{"required"},"gate fields")
+        required=g.get("required",True)
+        require(type(required) is bool,"native required gate flag")
         name=g["workflow"]
         wid=g["workflow_id"]
         blob=g["workflow_blob"]
@@ -172,7 +179,7 @@ def load(raw,policy,env):
         fmt=g["identity_format"]
         require(isinstance(fmt,str) and fmt in IDENTITY_FORMATS,"identity proof format")
         steps=g["required_steps"]
-        require(isinstance(steps,list) and (2 if fmt=="checkout-v1" else 3)<=len(steps)<=50
+        require(isinstance(steps,list) and (1 if fmt==WRAPPER_FORMAT else 2 if fmt=="checkout-v1" else 3)<=len(steps)<=50
                 and all(printable(x,160) for x in steps) and len(set(steps))==len(steps),
                 "ordered required steps")
         if fmt=="checkout-v1":
@@ -180,12 +187,37 @@ def load(raw,policy,env):
             # before tests. Do not treat a free-form test log as checkout proof.
             require(steps[0] in ("Run actions/checkout@v4","Checkout exact candidate"),
                     "explicit checkout step")
+        if fmt==WRAPPER_FORMAT:
+            require(required and name=="module-ci.yml" and context==WRAPPER_CONTEXT
+                    and steps==[WRAPPER_STEP],"reviewed required module wrapper shape")
+        if not required:
+            require(name=="module-ci.yml" and context==MODULE_CONTEXT and fmt=="module-commit-v1",
+                    "evidence-only job must be actual module verification")
         previous=workflows.setdefault(name,{"blob":blob,"jobs":[],"allowed_skipped":[]})
         require(previous["blob"]==blob and ids.setdefault(wid,name)==name
                 and all(prior.workflow_id==wid for prior in gates if prior.workflow==name),
                 "conflicting workflow identity")
         previous["jobs"].append(context)
-        gates.append(Gate(name,wid,blob,context,g["app_id"],tuple(steps),fmt))
+        gates.append(Gate(name,wid,blob,context,g["app_id"],tuple(steps),fmt,required))
+    # A no-checkout wrapper is never an independent exact-candidate receipt.
+    # Its associated real module job is mandatory evidence even when native
+    # protection requires only the wrapper. Both are pinned to one workflow.
+    wrappers=[g for g in gates if g.identity_format==WRAPPER_FORMAT]
+    evidence=[g for g in gates if not g.required]
+    require(any(g.required for g in gates),"no native required gates")
+    if wrappers or evidence:
+        require(len(wrappers)==len(evidence)==1,"wrapper requires exactly one linked evidence job")
+        wrapper,module=wrappers[0],evidence[0]
+        require((wrapper.workflow,wrapper.workflow_id,wrapper.workflow_blob)==
+                (module.workflow,module.workflow_id,module.workflow_blob)
+                and workflows[wrapper.workflow]["jobs"] in ([MODULE_CONTEXT,WRAPPER_CONTEXT],
+                                                            [WRAPPER_CONTEXT,MODULE_CONTEXT]),
+                "wrapper and module must share complete reviewed workflow inventory")
+        require(all(step in module.required_steps for step in (
+            "Checkout exact candidate","Verify checkout and toolchain selection",
+            "Compile, run module checks, build local JAR",
+            "Verify tests, JAR metadata and record artifact provenance")),
+            "linked module requires actual checkout and validation steps")
     require(raw.get("candidate_workflow_blob")==gates[0].workflow_blob,"primary gate blob mismatch")
     gate=policy.get("ordinary_policy",{}).get(target,{})
     require(gate.get("paths")==raw.get("allowed_paths")
