@@ -581,5 +581,56 @@ class RequiredModuleWrapperTests(unittest.TestCase):
             with self.subTest(checks=checks),self.assertRaises(ValueError):
                 base.clean.validate_config(bad,self.policy,profile=self.profile)
 
+class ScopeAwareModuleTests(unittest.TestCase):
+    def scoped(self, wrapper=False):
+        raw,policy,env=wrapper_config() if wrapper else config()
+        g=raw["native_profile"]["gates"][0]
+        g.update(identity_format=profile.SCOPE_FORMAT,required_steps=list(profile.SCOPE_COMMON),
+                 allowed_skipped_steps=list(profile.SCOPE_MARKDOWN+profile.SCOPE_FULL+profile.SCOPE_POST))
+        return raw,policy,env
+
+    def test_scoped_profile_and_wrapper(self):
+        for wrapper in (False,True):
+            args=self.scoped(wrapper)
+            p=profile.load(*args)
+            self.assertEqual(p.identity_format,profile.SCOPE_FORMAT)
+            for field,value in (("required_steps",list(profile.SCOPE_COMMON[:2])),
+                                ("allowed_skipped_steps",[]),("context","unreviewed")):
+                bad=copy.deepcopy(args)
+                bad[0]["native_profile"]["gates"][0][field]=value
+                with self.subTest(field=field),self.assertRaises(ValueError):
+                    profile.load(*bad)
+
+    def states(self, markdown):
+        inventory=profile.SCOPE_COMMON+profile.SCOPE_MARKDOWN+profile.SCOPE_FULL
+        return {n:dict(number=i,status="completed",conclusion=
+                    "success" if n in profile.SCOPE_COMMON or
+                    (n in profile.SCOPE_MARKDOWN)==markdown else "skipped")
+                for i,n in enumerate(inventory,1)}
+
+    def test_complete_exclusive_lanes(self):
+        for markdown in (False,True):
+            good=self.states(markdown)
+            receipt.scoped_module_steps(good,profile.SCOPE_COMMON,"success")
+            for step in profile.SCOPE_MARKDOWN+profile.SCOPE_FULL+profile.SCOPE_COMMON:
+                bad=copy.deepcopy(good)
+                bad[step]["conclusion"]="skipped" if bad[step]["conclusion"]=="success" else "success"
+                with self.subTest(markdown=markdown,step=step),self.assertRaises(receipt.ReceiptStop):
+                    receipt.scoped_module_steps(bad,profile.SCOPE_COMMON,"success")
+            for step in profile.SCOPE_MARKDOWN+profile.SCOPE_FULL:
+                bad=copy.deepcopy(good)
+                del bad[step]
+                with self.assertRaises(receipt.ReceiptStop):
+                    receipt.scoped_module_steps(bad,profile.SCOPE_COMMON,"success")
+
+    def test_exact_receipt_for_both_lanes(self):
+        for markdown in (False,True):
+            base=ConsumerReceiptTests()
+            base.setUp()
+            base.profile=profile.load(*self.scoped())
+            base.f.job["steps"]=[dict(s,name=n) for n,s in self.states(markdown).items()]
+            got=base.observe()
+            self.assertEqual(got["context"],CONTEXT)
+
 if __name__=="__main__":
     unittest.main()

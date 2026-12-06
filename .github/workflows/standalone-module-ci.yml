@@ -100,9 +100,13 @@ jobs:
           def full_baseline(repository, base, pin, read=get_json):
               prefix = "/repos/" + repository + "/actions/"
               runs = read(prefix + "workflows/module-ci.yml/runs?head_sha=" + base +
-                          "&event=push&status=success&per_page=10")
+                          "&event=push&per_page=10")
               expected = "heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@" + pin
-              for run in runs["workflow_runs"]:
+              rows = runs["workflow_runs"]
+              if not rows:
+                  return None
+              # Never fall back past a newer pending or failed exact-main run.
+              for run in [max(rows, key=lambda row: row["id"])]:
                   if not (run["head_sha"] == base and run["head_branch"] == "main"
                           and run["event"] == "push" and run["status"] == "completed"
                           and run["conclusion"] == "success"

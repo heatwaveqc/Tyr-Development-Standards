@@ -226,6 +226,27 @@ def latest_run(api,snap,wid,*,allow_dispatch=False,conclusion="success",profile=
             "ordinary CI run PR identity mismatch")
     return {k:run[k] for k in keys}
 
+def scoped_module_steps(names, expected, conclusion):
+    """Require the pinned workflow's complete, mutually exclusive lane."""
+    from integration_native_profile import SCOPE_COMMON, SCOPE_MARKDOWN, SCOPE_FULL
+    require(tuple(expected)==SCOPE_COMMON,"scoped module common steps mismatch")
+    inventory=SCOPE_COMMON+SCOPE_MARKDOWN+SCOPE_FULL
+    require(all(n in names for n in inventory) and
+            [names[n]["number"] for n in inventory]==sorted(names[n]["number"] for n in inventory),
+            "scoped module lane inventory missing or reordered")
+    def state(n):
+        return names[n].get("conclusion") if names[n].get("status")=="completed" else None
+    require(all(state(n)=="success" for n in SCOPE_COMMON[:2]),
+            "scoped module checkout/identity failed")
+    if conclusion=="failure":
+        require(any(state(n)=="failure" for n in inventory[2:]),
+                "scoped module failed validation not observed")
+        return
+    require(state(SCOPE_COMMON[2])=="success","scoped module classifier unsuccessful")
+    markdown=all(state(n)=="success" for n in SCOPE_MARKDOWN) and all(state(n)=="skipped" for n in SCOPE_FULL)
+    full=all(state(n)=="skipped" for n in SCOPE_MARKDOWN) and all(state(n)=="success" for n in SCOPE_FULL)
+    require(markdown != full,"scoped module must complete exactly one entire validation lane")
+
 def job(api, snap, run, *, conclusion="success",profile=None):
     require(conclusion in ("success","failure"),"invalid CI job observation conclusion")
     rid, attempt = run["id"], run["run_attempt"]
@@ -267,19 +288,21 @@ def job(api, snap, run, *, conclusion="success",profile=None):
             and [names[n]["number"] for n in expected]==sorted(names[n]["number"] for n in expected),
             "ordinary CI steps missing or reordered")
     if profile:
+        if profile.identity_format=="module-scope-v1":
+            scoped_module_steps(names,expected,conclusion)
         if profile.identity_format=="module-success-wrapper-v1":
             require(conclusion=="success" and tuple(s["name"] for s in steps)==(
                 "Set up job",*profile.required_steps,"Complete job"),
                 "module wrapper step inventory mismatch")
         # Consumer gates explicitly enumerate mandatory ordered steps. Never
         # substitute a skipped/pending test or allow dispatch evidence.
-        if conclusion=="failure":
+        if conclusion=="failure" and profile.identity_format!="module-scope-v1":
             prefix=1 if profile.identity_format=="checkout-v1" else 2
             require(all(names[name].get("status")=="completed" and names[name].get("conclusion")=="success"
                         for name in expected[:prefix]) and any(names[name].get("status")=="completed"
                         and names[name].get("conclusion")=="failure" for name in expected[prefix:]),
                     "consumer exact failed validation not observed")
-        else:
+        elif conclusion=="success":
             require(all(s.get("status")=="completed" and (s.get("conclusion")=="success"
                         or s.get("conclusion")=="skipped" and s["name"] in profile.allowed_skipped_steps) for s in steps),
                     "consumer CI step not successful")
@@ -359,7 +382,7 @@ def log_proof(raw,snap,*,dispatch=False,profile=None):
     lines=raw.decode("utf-8",errors="replace").splitlines()
     markers=[re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z\s+","",line).strip()
              for line in lines]
-    if profile and profile.identity_format=="module-commit-v1":
+    if profile and profile.identity_format in ("module-commit-v1","module-scope-v1"):
         identity=f"commit={snap['candidate']} tree={snap['tree']} parents={snap['base']} {snap['head']}"
         found=[line for line in markers if line.startswith("commit=")]
     else:
