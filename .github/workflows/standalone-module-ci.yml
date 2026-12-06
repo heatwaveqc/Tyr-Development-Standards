@@ -105,20 +105,30 @@ jobs:
           def full_baseline(repository, base, pin, read=get_json):
               prefix = "/repos/" + repository + "/actions/"
               runs = read(prefix + "workflows/module-ci.yml/runs?head_sha=" + base +
-                          "&event=push&per_page=10")
+                          "&per_page=100")
               expected = "heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@" + pin
-              rows = runs["workflow_runs"]
+              all_rows = runs["workflow_runs"]
+              if runs["total_count"] != len(all_rows):
+                  return None
+              rows = [row for row in all_rows if row.get("head_branch") == "main"
+                      and row.get("event") in ("push", "workflow_dispatch")]
               if not rows:
                   return None
               # Never fall back past a newer pending or failed exact-main run.
               for run in [max(rows, key=lambda row: row["id"])]:
                   if not (run["head_sha"] == base and run["head_branch"] == "main"
-                          and run["event"] == "push" and run["status"] == "completed"
+                          and run["event"] in ("push", "workflow_dispatch") and run["status"] == "completed"
                           and run["conclusion"] == "success"
                           and run["path"] == ".github/workflows/module-ci.yml"
                           and any(w["path"] == expected and w["sha"] == pin
                                   for w in run.get("referenced_workflows", []))):
                       continue
+                  if run["event"] == "workflow_dispatch":
+                      actor = run.get("actor", {})
+                      if ((actor.get("login"), actor.get("id")) not in
+                              (("heatwaveqc", 22598785), ("github-actions[bot]", 41898282))
+                              or run.get("triggering_actor", {}).get("id") != actor["id"]):
+                          continue
                   run_id, attempt = run["id"], run["run_attempt"]
                   if type(run_id) is not int or type(attempt) is not int:
                       continue
@@ -209,12 +219,12 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
           gradle-home-cache-includes: |
             caches/modules-2
-            ${{ inputs.compile_output_cache && github.event_name != 'workflow_dispatch' && 'caches/build-cache-1' || 'caches/modules-2' }}
+            ${{ inputs.compile_output_cache && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]')) && 'caches/build-cache-1' || 'caches/modules-2' }}
       - name: Compile, run module checks, build local JAR
         if: ${{ steps.scope.outputs.mode == 'full' }}
         shell: bash
         env:
-          TYR_COMPILE_CACHE: ${{ inputs.compile_output_cache && github.event_name != 'workflow_dispatch' }}
+          TYR_COMPILE_CACHE: ${{ inputs.compile_output_cache && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]')) }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/tyr-module-diagnostics"
