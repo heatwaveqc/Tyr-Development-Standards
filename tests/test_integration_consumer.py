@@ -249,6 +249,19 @@ class ProvisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             provision.render(cfg,policy,{},settings(),{"module-ci.yml":"Module CI"},"2"*40)
 
+    def test_generator_rejects_stale_ordinary_workflow_projection(self):
+        import copy
+        f,cfg,policy,env,event=setup()
+        cfg["mode"]="shadow"
+        stale=copy.deepcopy(policy)
+        target=cfg["target"]
+        workflow=cfg["native_profile"]["gates"][0]["workflow"]
+        old=stale["ordinary_policy"][target]["workflows"][workflow]["blob"]
+        stale["ordinary_policy"][target]["workflows"][workflow]["blob"]="e"*40 if old!="e"*40 else "f"*40
+        with self.assertRaisesRegex(ValueError,"ordinary gate policy mismatch"):
+            provision.render(cfg,stale,{},settings(),{workflow:"Module CI"},PIN)
+        provision.render(cfg,policy,{},settings(),{workflow:"Module CI"},PIN)
+
     def test_reusable_workflow_capabilities_are_separate_and_pinned(self):
         import re
         f,cfg,policy,env,event=setup()
