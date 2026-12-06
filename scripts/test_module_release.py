@@ -33,6 +33,21 @@ def request():
                 CI_RUN_ID="123", CI_PIN=PIN, GITHUB_RUN_ID="456", GITHUB_RUN_ATTEMPT="1")
 
 class ReleaseTests(unittest.TestCase):
+    def test_shared_dependency_cache_scope_and_build_contract(self):
+        workflows=Path(__file__).resolve().parents[1]/".github/workflows"
+        for name,read_only in (
+                ("standalone-module-ci.yml", "cache-read-only: ${{ github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}"),
+                ("module-release.yml", "cache-read-only: true")):
+            with self.subTest(workflow=name):
+                source=(workflows/name).read_text(encoding="utf-8")
+                setup=source.split("uses: gradle/actions/setup-gradle@v4",1)[1].split("\n      - name:",1)[0]
+                self.assertIn("cache-disabled: false",setup)
+                self.assertIn(read_only,setup)
+                self.assertIn("gradle-home-cache-includes: |\n            caches/modules-2\n",setup+"\n")
+                self.assertNotIn("cache-encryption-key",setup)
+                self.assertNotIn("caches/build-cache",setup)
+                self.assertIn("run: gradle --no-daemon --rerun-tasks check jar",source)
+
     def test_version(self):
         for v in ["0.1.0-dev", "1.2.3", "1.2.3-rc.1"]:
             self.assertEqual(m.valid_version(v), v)
