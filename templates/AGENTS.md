@@ -5,6 +5,8 @@ Profile: REPLACE_WITH_PROFILE_OR_NONE
 
 Resolve current shared main SHA at startup; read AGENTS.md and applicable routes at that exact snapshot plus local instructions. Recheck before mutations/build decisions, scope changes and handoff; reload at a safe transaction boundary. Follow workflows/adoption.md for downstream review. If unavailable stop affected mutations. Keep executable tooling and software artifact pins immutable.
 
+Resolve this repository's current `main` SHA and read its root AGENTS.md and normative local routes there, even when developing on another branch. General policy belongs in Standards; keep only local contracts, domain policy and stricter gates here. Non-main instruction copies are non-authoritative; correct stale copies during ordinary reconciliation. Proposed instruction changes require reviewed PRs to main and are not active until merged. Recheck both main snapshots at safe boundaries; stop affected mutations if either is unavailable. No dedicated pointer-identity audit is required.
+
 Read the local `docs/repository-settings.md` for mirrored nonsecret settings that ordinary readers cannot access; authorized settings administrators (including Codex) reconcile it after actual readback under the shared repository-settings contract. Do not copy secret values or override live contradictions.
 
 ## Local contract
