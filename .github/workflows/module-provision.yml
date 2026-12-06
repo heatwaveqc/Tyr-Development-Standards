@@ -19,6 +19,10 @@ on:
         description: Preserve product-specific CI (only generate release and bridge)
         type: boolean
         default: true
+      existing_ci_pin:
+        description: Verified exact current shared CI pin (mandatory when preserving CI)
+        type: string
+        default: ''
       dependency_id:
         description: Optional native dependency ID for new CI
         type: string
@@ -55,13 +59,14 @@ jobs:
           GRADLE_VERSION: ${{ inputs.gradle_version }}
           CONSOLE_ISSUE: ${{ inputs.console_issue }}
           KEEP_EXISTING_CI: ${{ inputs.keep_existing_ci }}
+          EXISTING_CI_PIN: ${{ inputs.existing_ci_pin }}
           DEPENDENCY_ID: ${{ inputs.dependency_id }}
           DEPENDENCY_RANGE: ${{ inputs.dependency_range }}
         shell: bash
         run: |
           set -euo pipefail
           args=(--mod-id "$MOD_ID" --gradle-version "$GRADLE_VERSION" --console-issue "$CONSOLE_ISSUE" --dependency-id "$DEPENDENCY_ID" --dependency-range "$DEPENDENCY_RANGE" --output generated)
-          if [[ "$KEEP_EXISTING_CI" == true ]]; then args+=(--keep-existing-ci); fi
+          if [[ "$KEEP_EXISTING_CI" == true ]]; then args+=(--keep-existing-ci --existing-ci-pin "$EXISTING_CI_PIN"); fi
           python scripts/provision_module_workflows.py "${args[@]}"
       - name: Retain reviewable workflow files
         if: github.event_name == 'workflow_dispatch'

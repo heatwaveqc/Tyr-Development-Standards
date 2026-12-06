@@ -5,13 +5,13 @@ from pathlib import Path
 import re
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates/module-workflows"
-PINS = dict(CI_PIN="a7d47e9fabad6511c7e1958d24a6c1c1f7a18d22",
+PINS = dict(CI_PIN="c5fd03c6516afba909746b770f08370b91c051a7",
             RELEASE_PIN="1e1e3985e6ae33bf95cacb5b7404302c7cbce9f8",
             DISPATCH_PIN="ff5980e8a6697efc39dc02e6dcb53cdbc508f7ff")
 NAMES = ("module-ci.yml", "release.yml", "module-dispatch.yml")
 
 def render(mod_id, gradle_version, console_issue, keep_existing_ci=False,
-           dependency_id="", dependency_range="", pins=None):
+           dependency_id="", dependency_range="", pins=None, existing_ci_pin=""):
     if not re.fullmatch(r"[a-z][a-z0-9_]+", mod_id):
         raise ValueError("Invalid native mod ID")
     if gradle_version not in ("8.14.3", "9.2.1"):
@@ -23,6 +23,12 @@ def render(mod_id, gradle_version, console_issue, keep_existing_ci=False,
         raise ValueError("Full immutable workflow pins required")
     if pins["RELEASE_PIN"] != PINS["RELEASE_PIN"]:
         raise ValueError("One-click caller requires the reviewed compatible release workflow pin")
+    if keep_existing_ci:
+        if not re.fullmatch(r"[0-9a-f]{40}", existing_ci_pin):
+            raise ValueError("Preserving existing CI requires its verified exact immutable workflow pin")
+        pins = dict(pins, CI_PIN=existing_ci_pin)
+    elif existing_ci_pin:
+        raise ValueError("Existing CI pin is only valid when preserving CI")
     if bool(dependency_id) != bool(dependency_range):
         raise ValueError("Both dependency ID and range are required")
     if dependency_id and (not re.fullmatch(r"[a-z][a-z0-9_]+", dependency_id)
@@ -63,11 +69,12 @@ def main():
     p.add_argument("--console-issue", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--keep-existing-ci", action="store_true")
+    p.add_argument("--existing-ci-pin", default="")
     p.add_argument("--dependency-id", default="")
     p.add_argument("--dependency-range", default="")
     args = p.parse_args()
     files = render(args.mod_id,args.gradle_version,args.console_issue,args.keep_existing_ci,
-                   args.dependency_id,args.dependency_range)
+                   args.dependency_id,args.dependency_range,existing_ci_pin=args.existing_ci_pin)
     write_bundle(args.output,files)
     print("Generated reviewable caller bundle:",", ".join(sorted(files)))
     print("No repository settings changed, builds dispatched or releases enabled.")

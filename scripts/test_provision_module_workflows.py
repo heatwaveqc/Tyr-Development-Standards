@@ -14,7 +14,10 @@ class ProvisionTests(unittest.TestCase):
         release=files[".github/workflows/release.yml"]
         bridge=files[".github/workflows/module-dispatch.yml"]
         self.assertIn("mod_id: tyr_example",ci)
+        self.assertEqual(PINS["CI_PIN"], "c5fd03c6516afba909746b770f08370b91c051a7")
         self.assertIn(PINS["CI_PIN"],ci)
+        self.assertIn("ci_pin: " + PINS["CI_PIN"], release)
+        self.assertIn("ci_pin: " + PINS["CI_PIN"], bridge)
         self.assertIn(PINS["RELEASE_PIN"],release)
         self.assertIn(PINS["DISPATCH_PIN"],bridge)
         self.assertIn("console_issue: '17'",release)
@@ -26,7 +29,16 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn("types: [created]",bridge)
 
     def test_preserve_existing_ci(self):
-        files=render("tyr_library","8.14.3","10",True)
+        existing = "a7d47e9fabad6511c7e1958d24a6c1c1f7a18d22"
+        files=render("tyr_library","8.14.3","10",True,existing_ci_pin=existing)
+        self.assertIn("ci_pin: " + existing, files[".github/workflows/release.yml"])
+        self.assertIn("ci_pin: " + existing, files[".github/workflows/module-dispatch.yml"])
+        with self.assertRaises(ValueError):
+            render("tyr_library","8.14.3","10",True)
+        with self.assertRaises(ValueError):
+            render("tyr_library","8.14.3","10",True,existing_ci_pin="main")
+        with self.assertRaises(ValueError):
+            render("tyr_library","8.14.3","10",False,existing_ci_pin=existing)
         self.assertNotIn(".github/workflows/module-ci.yml",files)
         self.assertIn("gradle_version: '8.14.3'",files[".github/workflows/release.yml"])
 
