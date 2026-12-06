@@ -147,10 +147,13 @@ def verify_main_ci(e, read):
                         "Verify tests, JAR metadata and record artifact provenance",
                         "Retain verification evidence")
             names = [s.get("name") for s in steps]
+            resource = ("Verify resource validation evidence","Retain resource validation evidence")
+            if any(n in names for n in resource):
+                expected += resource
             require(len(names) == len(set(names)) and all(n in names for n in expected)
                     and [names.index(n) for n in expected] == sorted(names.index(n) for n in expected),
                     "Incomplete scope-aware full CI steps")
-            require(all(s["conclusion"] == ("skipped" if s.get("name") == expected[3] else "success")
+            require(all(s["conclusion"] == ("skipped" if s.get("name") in (expected[3], *resource) else "success")
                         for s in steps), "CI did not complete full validation lane")
         else:
             require(all(s["conclusion"] == "success" for s in steps), "CI contains failed, missing or skipped checks")

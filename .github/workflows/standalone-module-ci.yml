@@ -21,6 +21,11 @@ on:
         required: false
         default: ''
         type: string
+      resource_profile:
+        description: 'Reviewed product resource contract; empty disables resource lane'
+        type: string
+        default: ''
+        required: false
       compile_output_cache:
         description: 'Opt-in only after audited JavaCompile inputs; never caches validation or release outputs'
         type: boolean
@@ -56,6 +61,7 @@ jobs:
         id: scope
         shell: bash
         env:
+          RESOURCE_PROFILE: ${{ inputs.resource_profile }}
           NONBUILD_MARKDOWN_PATHS: ${{ inputs.nonbuild_markdown_paths }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -66,7 +72,7 @@ jobs:
           def git(*args):
               return subprocess.check_output(["git", *args])
           
-          def eligible_paths(base, candidate, allowed):
+          def eligible_paths(base, candidate, allowed, resource=False):
               # Deliberately no rename detection: both endpoints must be considered.
               raw = git("diff", "--raw", "-z", "--no-renames", base, candidate, "--")
               entries = raw.split(b"\0")
@@ -79,7 +85,10 @@ jobs:
                   # Initial conservative scope: only ordinary regular-file modifications.
                   if old != ":100644" or new != "100644" or status != "M":
                       return None
-                  if name not in allowed or not (name == "AGENTS.md" or
+                  if resource:
+                      if not re.fullmatch(r"src/main/resources/data/[a-z0-9_.-]+/tyr_progression/paths/(?:[a-z0-9_.-]+/)*[a-z0-9_.-]+\.json", name):
+                          return None
+                  elif name not in allowed or not (name == "AGENTS.md" or
                           re.fullmatch(r"docs/[A-Za-z0-9_. /-]+\.md", name)):
                       return None
                   if any(part in ("", ".", "..") for part in name.split("/")):
@@ -144,8 +153,6 @@ jobs:
               if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
                   return None
               allowed = set(os.environ["NONBUILD_MARKDOWN_PATHS"].splitlines())
-              if not allowed:
-                  return None
               event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
               pr = event["pull_request"]
               base, head, candidate = pr["base"]["sha"], pr["head"]["sha"], os.environ["GITHUB_SHA"]
@@ -158,6 +165,10 @@ jobs:
               if git("rev-parse", "HEAD").decode().strip() != candidate:
                   return None
               paths = eligible_paths(base, candidate, allowed)
+              mode = 'markdown'
+              if not paths and os.environ.get('RESOURCE_PROFILE') == 'progression-paths-v1' and os.environ['GITHUB_REPOSITORY'] == 'heatwaveqc/Tyr-Progression':
+                  paths = eligible_paths(base, candidate, set(), resource=True)
+                  mode = 'resource'
               if not paths:
                   return None
               caller = git("show", base + ":.github/workflows/module-ci.yml").decode("utf-8")
@@ -167,12 +178,12 @@ jobs:
               baseline = full_baseline(os.environ["GITHUB_REPOSITORY"], base, pins[0])
               if not baseline:
                   return None
-              return {"validation": "markdown-only", "commit": candidate, "base": base,
+              return {"validation": "markdown-only" if mode == "markdown" else "resource-only", "mode": mode, "commit": candidate, "base": base,
                       "head": head, "tree": git("rev-parse", candidate + "^{tree}").decode().strip(),
                       "changed_paths": paths, "baseline_full_ci": baseline,
                       "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
                       "authorization": "independent-sensitive-change-policy",
-                      "tests_rerun": False, "jar_rebuilt": False}
+                      "tests_rerun": mode == "resource", "jar_rebuilt": False}
           
           def main():
               result = None
@@ -185,14 +196,14 @@ jobs:
                   # The trusted workflow, not candidate code, writes the receipt.
                   subprocess.run(["git", "diff", "--check", result["base"], result["commit"], "--"], check=True,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                  root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "tyr-markdown-evidence"
+                  root = pathlib.Path(os.environ["RUNNER_TEMP"]) / ("tyr-markdown-evidence" if result["mode"] == "markdown" else "tyr-resource-evidence")
                   root.mkdir(exist_ok=True)
                   (root / "receipt.json").write_text(json.dumps(result, indent=2) + "\n")
-                  print("Markdown-only validation; full baseline reused; no tests or JAR rerun.")
+                  print("Selected " + result["mode"] + " validation; full baseline identified.")
               else:
                   print("Full module validation required.")
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-                  out.write("mode=" + ("markdown" if result else "full") + "\n")
+                  out.write("mode=" + (result["mode"] if result else "full") + "\n")
           
           if __name__ == "__main__":
               main()
@@ -206,12 +217,12 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - uses: actions/setup-java@v4
-        if: ${{ steps.scope.outputs.mode == 'full' }}
+        if: ${{ steps.scope.outputs.mode == 'full' || steps.scope.outputs.mode == 'resource' }}
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-        if: ${{ steps.scope.outputs.mode == 'full' }}
+        if: ${{ steps.scope.outputs.mode == 'full' || steps.scope.outputs.mode == 'resource' }}
         with:
           gradle-version: ${{ inputs.gradle_version }}
           # Only reviewed opt-in compilation outputs; all tests and verification remain fresh.
@@ -221,9 +232,10 @@ jobs:
             caches/modules-2
             ${{ inputs.compile_output_cache && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]')) && 'caches/build-cache-1' || 'caches/modules-2' }}
       - name: Compile, run module checks, build local JAR
-        if: ${{ steps.scope.outputs.mode == 'full' }}
+        if: ${{ steps.scope.outputs.mode == 'full' || steps.scope.outputs.mode == 'resource' }}
         shell: bash
         env:
+          TYR_VALIDATION_MODE: ${{ steps.scope.outputs.mode }}
           TYR_COMPILE_CACHE: ${{ inputs.compile_output_cache && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]')) }}
         run: |
           set -euo pipefail
@@ -268,6 +280,11 @@ jobs:
             args=(--no-daemon --no-build-cache --rerun-tasks check jar)
             command='gradle --no-daemon --no-build-cache --rerun-tasks check jar'
           fi
+          if [[ "${TYR_VALIDATION_MODE:-full}" == resource ]]; then
+            # The reviewed product task runs all JUnit and resource checks, not check/jar.
+            args=("${args[@]:0:${#args[@]}-2}" verifyResourceEvidence)
+            command="${command%check jar}verifyResourceEvidence"
+          fi
           printf '%s\n' "$command" > "$RUNNER_TEMP/tyr-module-diagnostics/command.txt"
           gradle "${args[@]}" > "$log" 2>&1 || status=$?
           python3 - "$log" "$status" <<'PY'
@@ -303,7 +320,7 @@ jobs:
           PY
           exit "$status"
       - name: Retain separate bounded-CI diagnostic evidence
-        if: ${{ always() && !cancelled() && steps.scope.outputs.mode == 'full' }}
+        if: ${{ always() && !cancelled() && (steps.scope.outputs.mode == 'full' || steps.scope.outputs.mode == 'resource') }}
         uses: actions/upload-artifact@v4
         with:
           name: module-ci-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
@@ -379,5 +396,48 @@ jobs:
           path: |
             ci-evidence/receipt.json
             build/test-results/test/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Verify resource validation evidence
+        if: ${{ steps.scope.outputs.mode == 'resource' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, xml.etree.ElementTree as ET
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          receipt_path = root / "tyr-resource-evidence/receipt.json"
+          receipt = json.loads(receipt_path.read_text())
+          reports = sorted(pathlib.Path("build/test-results/test").glob("TEST-*.xml"))
+          counts = dict(tests=0, failures=0, errors=0, skipped=0)
+          for path in reports:
+              for key in counts:
+                  counts[key] += int(ET.parse(path).getroot().attrib[key])
+          if not reports or counts["tests"] <= 0 or any(counts[k] for k in ("failures","errors","skipped")):
+              raise SystemExit("Missing passing resource-lane JUnit coverage")
+          if list(pathlib.Path("build/libs").glob("*.jar")):
+              raise SystemExit("Resource validation unexpectedly built a module JAR")
+          diagnostics = root / "tyr-module-diagnostics"
+          outcomes = json.loads((diagnostics / "task-outcomes.json").read_text())
+          command = (diagnostics / "command.txt").read_text().strip()
+          if not command.endswith(" verifyResourceEvidence"):
+              raise SystemExit("Unexpected resource validation command")
+          receipt.update(junit=counts, task_outcomes=outcomes, command=command,
+                         profile="progression-paths-v1", jar_rebuilt=False,
+                         reused_checks=["unchanged native ABI and archive verification"],
+                         test_reports=[dict(name=f.name,sha256=hashlib.sha256(f.read_bytes()).hexdigest()) for f in reports])
+          receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+          print("Resource validation passed:", counts)
+          PY
+      - name: Retain resource validation evidence
+        if: ${{ steps.scope.outputs.mode == 'resource' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: module-ci-resource-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/tyr-resource-evidence/receipt.json
+            build/test-results/test/TEST-*.xml
+            build/verification/discovered-tests.json
           if-no-files-found: error
           retention-days: 30

@@ -174,6 +174,12 @@ class ReleaseTests(unittest.TestCase):
             jobs=dict(total_count=1,jobs=[dict(name="module / verify",conclusion="success",steps=steps)])
             return m.verify_main_ci(request(),Mock(side_effect=[dict(object=dict(sha=SHA)),run,jobs,artifacts]))
         self.assertEqual(verify(steps)["artifact_id"],789)
+        resource_steps=[dict(name=n,conclusion="skipped") for n in ("Verify resource validation evidence","Retain resource validation evidence")]
+        self.assertEqual(verify(steps+resource_steps)["artifact_id"],789)
+        for invalid in (steps+resource_steps[:1],steps+[dict(resource_steps[0],conclusion="success"),resource_steps[1]],
+                        [dict(s,conclusion="skipped") if s["name"] in names[-2:] else s for s in steps]+[dict(s,conclusion="success") for s in resource_steps]):
+            with self.assertRaises(ValueError):
+                verify(invalid)
         for i in range(len(steps)):
             bad=[dict(s) for s in steps]
             bad[i]["conclusion"]="success" if i==3 else "skipped"
