@@ -230,9 +230,9 @@ class NegativeObservationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"native mergeability"):
                 m.eligible(api,ROW,POLICY,cfg)
     def test_read_only_pending_ci_exposes_binding_without_receipt_or_authority(self):
-        for checks in ([], [{"status":"in_progress","conclusion":None}]):
-            with self.subTest(checks=checks), \
-                 patch.object(m,"eligible",return_value={"mergeable_state":"blocked"}), \
+        for checks, mergeable in (([], "blocked"), ([{"status":"in_progress","conclusion":None}], "unstable")):
+            with self.subTest(checks=checks, mergeable=mergeable), \
+                 patch.object(m,"eligible",return_value={"mergeable_state":mergeable}), \
                  patch.object(m,"baseline",return_value="verified"), \
                  patch.object(ordinary,"observe_failure") as negative, \
                  patch.object(ordinary,"observe") as positive, \
