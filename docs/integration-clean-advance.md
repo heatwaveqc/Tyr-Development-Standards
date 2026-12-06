@@ -1,3 +1,7 @@
+## Current direction — owner decision 2026-12-06 (#48/#103)
+
+The earlier deferral is superseded by the [serial queue contract](../workflows/continuous-integration.md). Multiple reviewed PRs may be authorized before earlier queue entries integrate. Select one, prove its unchanged reviewed delta against the latest target (potentially multiple intervening merges), and retain only its explicitly bounded clean-advancement grant through fresh native required CI and protected merge. The older one-advance proof and hosted native update evidence below are implementation foundations, not proof of production consumer support. Schema-2 consumer advancement is currently disabled by code and the bot-derived CI association remains an unresolved acceptance gate. Reopen #48 to resolve those concrete gaps; do not flip local flags or bypass protection. Exact-only and sensitive changes remain on their existing reviewed routes.
+
 # Explicit clean feature advancement (#48)
 
 The simplified #65 contract permits only explicitly granted mechanical target advancement, not arbitrary new source. This slice adds an isolated native Git proof and explicit grant scope; it does not install, fetch, push, change PR handoff, dispatch CI or merge. The #66 controller is independently under review. Compose the proof into the controller after its accepted baseline, rather than racing its source review.
