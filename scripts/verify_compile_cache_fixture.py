@@ -32,7 +32,9 @@ def verify = tasks.register('fixtureVerification') {
 }
 // No JUnit dependency in this isolated compiler/verification fixture.
 // Actual consumer test discovery and execution remains mandatory.
-tasks.named('test') { failOnNoDiscoveredTests = false }
+tasks.named('test') { t ->
+    if (t.hasProperty('failOnNoDiscoveredTests')) t.failOnNoDiscoveredTests = false
+}
 tasks.named('check') { dependsOn verify }
 tasks.named('jar', Jar) {
     preserveFileTimestamps = false
