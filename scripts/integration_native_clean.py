@@ -339,6 +339,17 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
             stage="protection"
             baseline(api,cfg,**scope)
             stage="required-ci"
+            # An exact binding is useful before CI completes. Inventory checks
+            # are only a diagnostic hint, never a positive receipt. Keep the
+            # negative-failure proof path for completed non-success checks.
+            if observe_only:
+                checks = row.get("head_checks", []) + row.get("candidate_checks", [])
+                if not any(c.get("status") == "completed" and
+                           c.get("conclusion") not in ("success", "neutral", "skipped")
+                           for c in checks) and (not checks or any(
+                               c.get("status") != "completed" for c in checks)):
+                    result["reason"]="CI pending or not yet visible; binding only"
+                    return result
             if profile:
                 ordinary.observe_bundle_failure(api,row,profile=profile,read_log=read_log)
             else:
@@ -412,7 +423,8 @@ def consumer_reason(reason):
         return "qa"
     if reason=="grant already attempted":
         return "consumed"
-    if reason in ("other head CI pending or failed","required CI failed (verified exact candidate)"):
+    if reason in ("other head CI pending or failed","required CI failed (verified exact candidate)",
+                  "CI pending or not yet visible; binding only"):
         return "ci"
     return "evidence-hold"
 
@@ -423,7 +435,8 @@ CONSUMER_REASON_CODES=frozenset({"authorization","file-overlap","stale","path-sc
 SAFE_REASONS={"sensitive production change requires integrator","incomplete production path evidence",
               "incomplete production tree evidence","unsupported production file mode","overlapping queued paths","overlapping intervening target changes",
               "clean baseline advance requires refresh/review","native mergeability requires attention",
-              "other head CI pending or failed","effective native rules differ from reviewed baseline",
+              "other head CI pending or failed","CI pending or not yet visible; binding only",
+              "effective native rules differ from reviewed baseline",
               "visible native settings contradict verified baseline","known repository/protection drift",
               "missing current candidate/handoff","candidate, baseline or authorization changed"}
 
