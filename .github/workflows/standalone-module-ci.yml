@@ -76,7 +76,7 @@ jobs:
               safe = "".join(c if c.isprintable() or c in "\n\t" else "?" for c in safe)
               excerpt = "\n".join("diagnostic | " + line for line in safe.split("\n"))
               print("Bounded failure excerpt (tail; may be truncated):")
-              print("| " + excerpt.encode("utf-8")[-6144:].decode("utf-8", errors="ignore").replace("\n", "\n| ")[:7500])
+              print("| " + excerpt.encode("utf-8")[-6144:].decode("utf-8", errors="ignore"))
           PY
           exit "$status"
       - name: Retain separate bounded-CI diagnostic evidence
