@@ -106,6 +106,8 @@ reconciliation. The default for all other gates remains `required: true`.
 
 ## Deterministic generation
 
+For every consumer workflow edit or pin adoption, reconcile the actual candidate Git workflow blob, `native-clean*.json` primary and every native gate workflow blob, and the matching `integration-policy*.json` ordinary-policy workflow blob in one PR. Run the existing pinned generator against the exact proposed configuration and policy before protected integration; its profile validation rejects stale projections even when ordinary build CI is green. Compare each generated binding with the actual candidate workflow blob from Git (the generator does not inspect the consumer tree). Record the validation/readback in the PR, then require a successful authenticated read-only controller observation after integration before issuing any new grant. This uses the existing generator and controller, not a new workflow or authority gate. Cache rollout #116 missed the policy projection in all seven standalone consumers; the existing fail-closed behavior was correct.
+
 Set `REVIEWED_TOOLING_SHA` to the exact correction source SHA recorded in #103, and check out that immutable revision. From that checkout, supply local
 reviewed config, full policy, QA map, settings Markdown and workflow names
 JSON (filename -> actual Actions workflow display name). The generator
