@@ -1117,7 +1117,7 @@ def bounded_output(result,run_id,run_attempt,*,profile=None):
             if isinstance(value,str) and re.fullmatch(r"[0-9a-f]{40}",value):
                 destination[key]=value
     def diagnostic(value,*,comparison=False):
-        if not isinstance(value,dict) or value.get("stage") not in DIAGNOSTIC_STAGES:
+        if not isinstance(value,dict) or not isinstance(value.get("stage"),str) or value["stage"] not in DIAGNOSTIC_STAGES:
             return None
         projected={"stage":value["stage"]}
         if isinstance(value.get("detail"),str) and value["detail"] in DIAGNOSTIC_DETAILS:
