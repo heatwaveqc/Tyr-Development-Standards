@@ -623,6 +623,32 @@ class ScopeAwareModuleTests(unittest.TestCase):
                 with self.assertRaises(receipt.ReceiptStop):
                     receipt.scoped_module_steps(bad,profile.SCOPE_COMMON,"success")
 
+    def test_three_complete_exclusive_lanes(self):
+        inventory=profile.SCOPE_COMMON+profile.SCOPE_MARKDOWN+profile.SCOPE_FULL+profile.SCOPE_RESOURCE
+        for lane in ("markdown","full","resource"):
+            active=set(profile.SCOPE_COMMON)
+            active.update(profile.SCOPE_MARKDOWN if lane=="markdown" else profile.SCOPE_FULL if lane=="full" else profile.SCOPE_FULL[:4]+profile.SCOPE_RESOURCE)
+            good={n:dict(number=i,status="completed",conclusion="success" if n in active else "skipped") for i,n in enumerate(inventory,1)}
+            receipt.scoped_module_steps(good,profile.SCOPE_COMMON,"success",resource=True)
+            raw,policy,env=self.scoped()
+            g=raw["native_profile"]["gates"][0]
+            g.update(identity_format=profile.RESOURCE_SCOPE_FORMAT,allowed_skipped_steps=list(profile.SCOPE_MARKDOWN+profile.SCOPE_FULL+profile.SCOPE_RESOURCE+profile.SCOPE_POST))
+            base=ConsumerReceiptTests()
+            base.setUp()
+            base.profile=profile.load(raw,policy,env)
+            base.f.job["steps"]=[dict(s,name=n) for n,s in good.items()]
+            self.assertEqual(base.observe()["context"],CONTEXT)
+            for step in inventory:
+                bad=copy.deepcopy(good)
+                bad[step]["conclusion"]="skipped" if step in active else "success"
+                with self.subTest(lane=lane,step=step),self.assertRaises(receipt.ReceiptStop):
+                    receipt.scoped_module_steps(bad,profile.SCOPE_COMMON,"success",resource=True)
+            for step in profile.SCOPE_RESOURCE:
+                bad=copy.deepcopy(good)
+                del bad[step]
+                with self.assertRaises(receipt.ReceiptStop):
+                    receipt.scoped_module_steps(bad,profile.SCOPE_COMMON,"success",resource=True)
+
     def test_exact_receipt_for_both_lanes(self):
         for markdown in (False,True):
             base=ConsumerReceiptTests()

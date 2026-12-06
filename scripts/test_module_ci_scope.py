@@ -83,6 +83,34 @@ class ClassifierTests(unittest.TestCase):
         Path("AGENTS.md").write_text("after\n")
         self.assertIsNone(self.classify())
 
+    def test_resource_path_classification(self):
+        path = Path("src/main/resources/data/tyr_progression/tyr_progression/paths/monk.json")
+        path.parent.mkdir(parents=True)
+        path.write_text('{"schema":1}')
+        self.base = self.commit()
+        path.write_text('{"schema":2}')
+        self.assertEqual(ns["eligible_paths"](self.base,self.commit(),set(),resource=True),[str(path)])
+        self.assertIsNone(ns["eligible_paths"](self.base,self.git("rev-parse","HEAD").strip(),self.allowed))
+        Path("build.gradle").write_text("changed")
+        self.assertIsNone(ns["eligible_paths"](self.base,self.commit(),set(),resource=True))
+
+    def test_resource_add_delete_mode_rename_and_non_path(self):
+        for operation in ("add","delete","mode","rename","other"):
+            with self.subTest(operation=operation):
+                self.git("reset","--hard",self.base)
+                path=Path("src/main/resources/data/tyr_progression/tyr_progression/paths/monk.json")
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text("{}")
+                base=self.commit()
+                if operation=="add": path.with_name("new.json").write_text("{}")
+                elif operation=="delete": path.unlink()
+                elif operation=="mode": path.chmod(0o755)
+                elif operation=="rename": path.rename(path.with_name("new.json"))
+                else:
+                    path.write_text('{"x":1}')
+                    Path("AGENTS.md").write_text("mixed")
+                self.assertIsNone(ns["eligible_paths"](base,self.commit(),set(),resource=True))
+
     def test_full_baseline(self):
         pin = "a" * 40
         run = dict(id=123, run_attempt=1, head_sha=self.base, head_branch="main",

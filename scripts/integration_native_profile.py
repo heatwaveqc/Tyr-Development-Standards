@@ -28,6 +28,7 @@ WRAPPER_CONTEXT="compile-and-test"
 MODULE_CONTEXT="module / verify"
 WRAPPER_STEP="Require successful shared module verification"
 SCOPE_FORMAT="module-scope-v1"
+RESOURCE_SCOPE_FORMAT="module-scope-v2"
 SCOPE_COMMON=("Checkout exact candidate","Verify checkout and toolchain selection",
               "Classify exact candidate and verify full baseline")
 SCOPE_MARKDOWN=("Retain Markdown-only validation evidence",)
@@ -36,8 +37,9 @@ SCOPE_FULL=("Run actions/setup-java@v4","Run gradle/actions/setup-gradle@v4",
             "Retain separate bounded-CI diagnostic evidence",
             "Verify tests, JAR metadata and record artifact provenance",
             "Retain verification evidence")
+SCOPE_RESOURCE=("Verify resource validation evidence","Retain resource validation evidence")
 SCOPE_POST=("Post Run gradle/actions/setup-gradle@v4","Post Run actions/setup-java@v4")
-IDENTITY_FORMATS={"candidate-v1","module-commit-v1","checkout-v1",WRAPPER_FORMAT,SCOPE_FORMAT}
+IDENTITY_FORMATS={"candidate-v1","module-commit-v1","checkout-v1",WRAPPER_FORMAT,SCOPE_FORMAT,RESOURCE_SCOPE_FORMAT}
 MAX_GATES=16
 
 def require(ok,reason):
@@ -211,11 +213,11 @@ def load(raw,policy,env):
         if fmt==WRAPPER_FORMAT:
             require(required and name=="module-ci.yml" and context==WRAPPER_CONTEXT
                     and steps==[WRAPPER_STEP],"reviewed required module wrapper shape")
-        if fmt==SCOPE_FORMAT:
+        if fmt in (SCOPE_FORMAT,RESOURCE_SCOPE_FORMAT):
             require(name=="module-ci.yml" and context==MODULE_CONTEXT and tuple(steps)==SCOPE_COMMON,
                     "reviewed scope-aware module shape")
         if not required:
-            require(name=="module-ci.yml" and context==MODULE_CONTEXT and fmt in ("module-commit-v1",SCOPE_FORMAT),
+            require(name=="module-ci.yml" and context==MODULE_CONTEXT and fmt in ("module-commit-v1",SCOPE_FORMAT,RESOURCE_SCOPE_FORMAT),
                     "evidence-only job must be actual module verification")
         previous=workflows.setdefault(name,{"blob":blob,"jobs":[],"allowed_skipped":[]})
         require(previous["blob"]==blob and ids.setdefault(wid,name)==name
@@ -225,8 +227,8 @@ def load(raw,policy,env):
         optional=g.get("allowed_skipped_steps",[])
         require(isinstance(optional,list) and len(optional)<=16 and len(set(optional))==len(optional)
                 and all(isinstance(n,str) and 0<len(n)<=160 and n==n.strip() and n.isprintable() and n not in steps for n in optional),"skipped step inventory")
-        if fmt==SCOPE_FORMAT:
-            require(set(optional)==set(SCOPE_MARKDOWN+SCOPE_FULL+SCOPE_POST),"exact scoped step inventory")
+        if fmt in (SCOPE_FORMAT,RESOURCE_SCOPE_FORMAT):
+            require(set(optional)==set(SCOPE_MARKDOWN+SCOPE_FULL+SCOPE_POST+(SCOPE_RESOURCE if fmt==RESOURCE_SCOPE_FORMAT else ())),"exact scoped step inventory")
         gates.append(Gate(name,wid,blob,context,g["app_id"],tuple(steps),fmt,required,tuple(optional)))
     skipped=p.get("nonrequired_skipped",{})
     require(isinstance(skipped,dict) and set(skipped)<=set(workflows),"nonrequired workflow inventory")
@@ -249,7 +251,7 @@ def load(raw,policy,env):
                 and workflows[wrapper.workflow]["jobs"] in ([MODULE_CONTEXT,WRAPPER_CONTEXT],
                                                             [WRAPPER_CONTEXT,MODULE_CONTEXT]),
                 "wrapper and module must share complete reviewed workflow inventory")
-        require(module.identity_format==SCOPE_FORMAT or all(step in module.required_steps for step in (
+        require(module.identity_format in (SCOPE_FORMAT,RESOURCE_SCOPE_FORMAT) or all(step in module.required_steps for step in (
             "Checkout exact candidate","Verify checkout and toolchain selection",
             "Compile, run module checks, build local JAR",
             "Verify tests, JAR metadata and record artifact provenance")),
