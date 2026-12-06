@@ -321,19 +321,24 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
     scope={"profile":profile} if profile else {}
     repo=profile.repository if profile else REPO
     result={"pr":row["pr"],"state":"blocked"}
+    stage="candidate-handoff"
     try:
         require(row.get("candidate") and row.get("handoff"),"missing current candidate/handoff")
+        stage="eligibility"
         if cfg["mode"]=="shadow" or observe_only:
             pr=eligible(api,row,policy,cfg,handoff_check,negative_observation=True,
                         **({"observe_only":True} if observe_only else {}),**scope)
         else:
             pr=eligible(api,row,policy,cfg,handoff_check,**scope) if handoff_check else eligible(api,row,policy,cfg,**scope)
+        stage="snapshot"
         snapshot=existing.binding(repo,row,existing.digest({"integration":policy,"executor":cfg}))
         result["snapshot"]=snapshot
         if (cfg["mode"]=="shadow" or observe_only) and pr.get("mergeable_state") in ("blocked","unstable"):
             # Read-only diagnostic, never a merge candidate. Do not require a
             # merge grant merely to explain a verified negative check.
+            stage="protection"
             baseline(api,cfg,**scope)
+            stage="required-ci"
             if profile:
                 ordinary.observe_bundle_failure(api,row,profile=profile,read_log=read_log)
             else:
@@ -342,8 +347,11 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
             return result
         require(pr.get("mergeable_state")=="clean","native mergeability requires attention")
         expected=grant_binding if grant_binding is not None else snapshot
+        stage="authorization"
         auth=existing.authorization(api,pr,expected,cfg,clock())
+        stage="protection"
         protection=baseline(api,cfg,**scope)
+        stage="required-ci"
         if profile:
             require(not allow_dispatch and grant_binding is None,"consumer advancement disabled")
             receipt=ordinary.observe_bundle(api,row,profile=profile,read_log=read_log)
@@ -352,20 +360,27 @@ def evaluate(api,row,policy,cfg,read_log,clock=utc,*,grant_binding=None,handoff_
                                      **({"allow_dispatch":True} if allow_dispatch else {}))
         # Required native head check is bound by the ordinary receipt. Failed
         # or pending extra head checks are exceptions, not auto-repair tasks.
+        stage="head-ci"
         checks=queue.latest_checks(list(api.pages("/commits/"+row["head"]+"/check-runs?filter=all","check_runs")))
         require(bool(checks) and all(c["status"]=="completed" and c["conclusion"] in
                                     ("success","neutral","skipped") for c in checks),
                 "other head CI pending or failed")
-        require((eligible(api,row,policy,cfg,handoff_check,**scope) if handoff_check else eligible(api,row,policy,cfg,**scope))
-                and baseline(api,cfg,**scope)==protection
-                and existing.authorization(api,pr,expected,cfg,clock())==auth,
+        stage="eligibility-recheck"
+        require((eligible(api,row,policy,cfg,handoff_check,**scope) if handoff_check else eligible(api,row,policy,cfg,**scope)),
                 "candidate, baseline or authorization changed")
+        stage="protection-recheck"
+        require(baseline(api,cfg,**scope)==protection,"candidate, baseline or authorization changed")
+        stage="authorization-recheck"
+        require(existing.authorization(api,pr,expected,cfg,clock())==auth,"candidate, baseline or authorization changed")
         result.update(state="shadow-pass",authorization=auth,receipt=receipt,baseline=protection)
     except (ValueError,KeyError,TypeError,AttributeError,RuntimeError,OSError,subprocess.TimeoutExpired) as exc:
         result["reason"]=str(exc) if isinstance(exc,(existing.Stop,ordinary.ReceiptStop)) else "eligibility/evidence hold: "+type(exc).__name__
         # Only locally generated diagnostic strings; never output arbitrary API prose.
         if type(exc) is ValueError:
             result["reason"]=str(exc)[:200] if str(exc) in SAFE_REASONS else "eligibility/evidence hold: ValueError"
+        result["diagnostic"]={"stage":stage}
+        if str(exc) in DIAGNOSTIC_DETAILS:
+            result["diagnostic"]["detail"]=str(exc)
         if profile and isinstance(exc,ordinary.ReceiptStop):
             result["reason_code"]="ci"
     if profile and result["state"]!="shadow-pass":
@@ -411,6 +426,51 @@ SAFE_REASONS={"sensitive production change requires integrator","incomplete prod
               "other head CI pending or failed","effective native rules differ from reviewed baseline",
               "visible native settings contradict verified baseline","known repository/protection drift",
               "missing current candidate/handoff","candidate, baseline or authorization changed"}
+
+# Fixed locally authored diagnostics only; never serialize exception/API prose,
+# comment bodies, authorization payloads or full ledger records.
+DIAGNOSTIC_STAGES=frozenset({"candidate-handoff","eligibility","snapshot","authorization",
+    "protection","required-ci","head-ci","eligibility-recheck","protection-recheck",
+    "authorization-recheck","precheckpoint-evidence","precheckpoint-ledger",
+    "postcheckpoint-trust","postcheckpoint-evidence","postcheckpoint-ledger",
+    "last-live-authorization","native-response-uncertain","unresolved-attempt"})
+DIAGNOSTIC_DETAILS=SAFE_REASONS | {
+    "incomplete PR file inventory","reviewed path set changed","ambiguous open PR inventory",
+    "selected PR changed","queued PR changed","selected PR absent from open inventory",
+    "comparison head mismatch","target comparison incomplete or inconsistent",
+    "target changed paths possibly truncated","intervening commit file inventory incomplete",
+    "missing or invalid authenticated control authorization","ordinary CI PR base moved",
+    "ordinary CI candidate parents moved","ordinary CI candidate changed",
+    "ordinary CI scope or workflow changed","ordinary CI workflow is not the reviewed revision",
+    "ordinary CI run inventory incomplete","ordinary CI run scope mismatch",
+    "ambiguous native CI inventory","no fresh ordinary CI run",
+    "latest ordinary CI run pending, failed or changed","ordinary CI run PR identity mismatch",
+    "consumer CI complete required job inventory mismatch","nonrequired job did not match reviewed skipped state",
+    "ordinary CI job inventory mismatch","ordinary CI job identity or result mismatch",
+    "ordinary CI steps missing or reordered","consumer CI step not successful","mandatory step skipped",
+    "native required check missing","native required check does not match newest exact CI job",
+    "module wrapper log unavailable","module wrapper success dependency proof missing or ambiguous",
+    "ordinary CI exact checkout log unavailable","ordinary CI exact pre-test candidate identity missing or ambiguous",
+    "ordinary receipt set changed during observation","ordinary receipt set candidate moved",
+    "ordinary receipt snapshot mismatch","ordinary receipt reviewed gate mismatch",
+    "attempt checkpoint changed","grant revoked"}
+DIAGNOSTIC_FIELDS=("state","snapshot","receipt","baseline","authorization","reason","reason_code","diagnostic")
+
+def evidence_difference(before,after,stage):
+    changed=[k for k in DIAGNOSTIC_FIELDS if before.get(k)!=after.get(k)]
+    if any(before.get(k)!=after.get(k) or (k in before)!=(k in after)
+           for k in set(before)|set(after) if k not in DIAGNOSTIC_FIELDS):
+        changed.append("other")
+    return {"stage":stage,"changed":changed or ["other"],"before":before,"after":after}
+
+def ledger_difference(before,after):
+    attempts,consumed=before
+    current,used=after
+    return {"stage":"precheckpoint-ledger",
+            "changed":[k for k,changed in (("attempt-records",attempts!=current),
+                        ("consumed-grants",consumed!=used)) if changed],
+            "counts_before":[len(attempts),len(consumed)],
+            "counts_after":[len(current),len(used)]}
 
 def ledger_identity(api,cfg):
     l=cfg["ledger"]
@@ -668,8 +728,14 @@ def submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
     # recording intent. No subsequent run blindly replays this record.
     auth=result["authorization"]
     issue=row["handoff"]["acceptance"]
-    if recheck()!=result or records(api,cfg,**scope)!=(attempts,consumed):
-        return {"state":"hold","reason":"changed evidence before checkpoint"}
+    repeated=recheck()
+    if repeated!=result:
+        return {"state":"hold","reason":"changed evidence before checkpoint",
+                "diagnostic":evidence_difference(result,repeated,"precheckpoint-evidence")}
+    current_records=records(api,cfg,**scope)
+    if current_records!=(attempts,consumed):
+        return {"state":"hold","reason":"changed evidence before checkpoint",
+                "diagnostic":ledger_difference((attempts,consumed),current_records)}
     snapshot=result["snapshot"]
     if profile:
         ordinary.validate_bundle(result["receipt"],snapshot,profile=profile)
@@ -680,20 +746,29 @@ def submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
     if advance_key is not None:
         before["advance_key"]=advance_key
     append(writer,api,cfg,before,**scope)
+    diagnostic={"stage":"postcheckpoint-trust"}
     try:
         trust()
-        require(recheck()==result,"evidence moved")
+        diagnostic={"stage":"postcheckpoint-evidence"}
+        repeated=recheck()
+        if repeated!=result:
+            diagnostic=evidence_difference(result,repeated,"postcheckpoint-evidence")
+        require(repeated==result,"evidence moved")
+        diagnostic={"stage":"postcheckpoint-ledger"}
         current,used=records(api,cfg,**scope)
         require(current.get(key)=={"before":before,"after":None} and
                 len([x for x in current.values() if x["after"] is None])==1
                 and auth["review_id"] in used,"attempt checkpoint changed")
         # Last live identity and grant recheck, immediately before native
         # submission. Owner accepts residual check-to-merge race.
+        diagnostic={"stage":"last-live-authorization"}
         last()
-    except (ValueError,KeyError,TypeError,RuntimeError,OSError):
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError) as exc:
+        if str(exc) in DIAGNOSTIC_DETAILS:
+            diagnostic["detail"]=str(exc)
         append(writer,api,cfg,{"kind":"after","key":key,"state":"not-submitted",
                                "result":{"reason":"last evidence recheck failed"}},**scope)
-        return {"state":"hold","reason":"last evidence recheck failed"}
+        return {"state":"hold","reason":"last evidence recheck failed","diagnostic":diagnostic}
     try:
         response=writer.merge(row["pr"],row["head"])
     except HTTPError as exc:
@@ -702,9 +777,11 @@ def submit(api,policy,cfg,row,result,obligations,run_id,run_attempt,
             if result["state"]=="open-unresolved":
                 append(writer,api,cfg,{"kind":"after","key":key,"state":"rejected","result":result},**scope)
                 return {"state":"rejected","result":result,"retry_allowed":False}
-        return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
+        return {"state":"hold","reason":"native response uncertain","retry_allowed":False,
+                "diagnostic":{"stage":"native-response-uncertain"}}
     except (ValueError,RuntimeError,OSError):
-        return {"state":"hold","reason":"native response uncertain","retry_allowed":False}
+        return {"state":"hold","reason":"native response uncertain","retry_allowed":False,
+                "diagnostic":{"stage":"native-response-uncertain"}}
     result=native.acquire(api,snapshot,repository=repo,target=target)
     if (response.get("merged") is True and result["state"]=="integrated"
             and response.get("sha")==result["merge_commit"]):
@@ -1039,7 +1116,36 @@ def bounded_output(result,run_id,run_attempt,*,profile=None):
             value=source.get(key)
             if isinstance(value,str) and re.fullmatch(r"[0-9a-f]{40}",value):
                 destination[key]=value
-    def row(value):
+    def diagnostic(value,*,comparison=False):
+        if not isinstance(value,dict) or not isinstance(value.get("stage"),str) or value["stage"] not in DIAGNOSTIC_STAGES:
+            return None
+        projected={"stage":value["stage"]}
+        if isinstance(value.get("detail"),str) and value["detail"] in DIAGNOSTIC_DETAILS:
+            projected["detail"]=value["detail"]
+        changed=value.get("changed")
+        allowed=set(DIAGNOSTIC_FIELDS)|{"other","attempt-records","consumed-grants"}
+        if isinstance(changed,list) and len(changed)<=len(allowed) and all(
+                isinstance(k,str) and k in allowed for k in changed):
+            projected["changed"]=changed
+        for k in ("counts_before","counts_after"):
+            counts=value.get(k)
+            if isinstance(counts,list) and len(counts)==2 and all(type(n) is int and 0<=n<=MAX_RECORDS for n in counts):
+                projected[k]=counts
+        if comparison:
+            for k in ("before","after"):
+                if isinstance(value.get(k),dict):
+                    projected[k]=row(value[k],include_diagnostic=False)
+                    baseline_digest=value[k].get("baseline")
+                    if isinstance(baseline_digest,str) and re.fullmatch(r"[0-9a-f]{64}",baseline_digest):
+                        projected[k]["baseline_digest"]=baseline_digest
+                    auth=value[k].get("authorization")
+                    if isinstance(auth,dict) and ident(auth.get("review_id")):
+                        projected[k]["grant_id"]=auth["review_id"]
+                    nested=diagnostic(value[k].get("diagnostic"))
+                    if nested:
+                        projected[k]["diagnostic"]=nested
+        return projected
+    def row(value,*,include_diagnostic=True):
         if not isinstance(value,dict):
             return {}
         status=value.get("state")
@@ -1079,12 +1185,19 @@ def bounded_output(result,run_id,run_attempt,*,profile=None):
                 projected["state"]="hold"
         if profile and isinstance(value.get("reason_code"),str) and value["reason_code"] in CONSUMER_REASON_CODES:
             projected["reason_code"]=value["reason_code"]
+        if include_diagnostic:
+            detail=diagnostic(value.get("diagnostic"))
+            if detail:
+                projected["diagnostic"]=detail
         reason=value.get("reason")
         if isinstance(reason,str) and reason in SAFE_REASONS | {"no current grant","grant already attempted",
                 "explicit QA obligations missing","required CI failed (verified exact candidate)"}:
             projected["reason"]=reason
         return projected
     if isinstance(result,dict):
+        detail=diagnostic(result.get("diagnostic"),comparison=True)
+        if detail:
+            out["diagnostic"]=detail
         hashes(result,out,("head",))
         key=result.get("key")
         if isinstance(key,str) and re.fullmatch(r"[0-9a-f]{64}",key):

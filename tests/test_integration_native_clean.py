@@ -426,6 +426,45 @@ class ControllerTests(unittest.TestCase):
              patch.object(m,"evaluate",side_effect=[copy.deepcopy(PASS),copy.deepcopy(PASS),{"state":"blocked"}]):
             self.assertEqual(self.run_once()["state"],"hold")
         self.assertEqual(self.writer.calls,[])
+    def test_precheckpoint_evidence_hold_explains_changed_class_without_write(self):
+        changed=copy.deepcopy(PASS)
+        changed["receipt"]["run_id"]=71
+        with patch.object(m.queue,"inventory",return_value={"rows":[ROW]}), \
+             patch.object(m,"evaluate",side_effect=[copy.deepcopy(PASS),changed]):
+            result=self.run_once()
+        self.assertEqual(result["diagnostic"]["stage"],"precheckpoint-evidence")
+        self.assertEqual(result["diagnostic"]["changed"],["receipt"])
+        self.assertEqual(self.writer.calls,[])
+        self.assertEqual(self.api.responses["/issues/48/comments"],[])
+        projected=m.bounded_output(result,70,1)
+        self.assertEqual(projected["diagnostic"]["changed"],["receipt"])
+        self.assertNotIn("authorization",projected["diagnostic"]["before"])
+
+    def test_precheckpoint_ledger_disagreement_distinguishes_records_and_grants(self):
+        with patch.object(m.queue,"inventory",return_value={"rows":[ROW]}), \
+             patch.object(m,"evaluate",return_value=copy.deepcopy(PASS)), \
+             patch.object(m,"records",side_effect=[({},set()),({}, {123})]):
+            result=self.run_once()
+        self.assertEqual(result["diagnostic"]["stage"],"precheckpoint-ledger")
+        self.assertEqual(result["diagnostic"]["changed"],["consumed-grants"])
+        self.assertEqual(result["diagnostic"]["counts_before"],[0,0])
+        self.assertEqual(result["diagnostic"]["counts_after"],[0,1])
+        self.assertEqual(self.writer.calls,[])
+        self.assertEqual(self.api.responses["/issues/48/comments"],[])
+
+    def test_postcheckpoint_evidence_hold_preserves_not_submitted_record(self):
+        changed={"state":"blocked","reason":"private arbitrary error",
+                 "diagnostic":{"stage":"required-ci","detail":"private arbitrary error"}}
+        with patch.object(m.queue,"inventory",return_value={"rows":[ROW]}), \
+             patch.object(m,"evaluate",side_effect=[copy.deepcopy(PASS),copy.deepcopy(PASS),changed]):
+            result=self.run_once()
+        projected=m.bounded_output(result,70,1)
+        self.assertEqual(projected["diagnostic"]["stage"],"postcheckpoint-evidence")
+        self.assertEqual(projected["diagnostic"]["after"]["diagnostic"],{"stage":"required-ci"})
+        self.assertNotIn("private arbitrary error",str(projected))
+        self.assertEqual(self.writer.calls,[])
+        self.assertEqual(next(iter(m.records(self.api,self.cfg)[0].values()))["after"]["state"],"not-submitted")
+
     def test_edited_attempt_is_a_hold(self):
         e={"kind":"before","key":"0"*64}
         c=self.writer.record(48,m.event_body(e))
