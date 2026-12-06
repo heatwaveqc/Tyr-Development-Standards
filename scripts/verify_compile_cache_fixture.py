@@ -30,6 +30,9 @@ def verify = tasks.register('fixtureVerification') {
         out.text = 'checked'
     }
 }
+// No JUnit dependency in this isolated compiler/verification fixture.
+// Actual consumer test discovery and execution remains mandatory.
+tasks.named('test') { failOnNoDiscoveredTests = false }
 tasks.named('check') { dependsOn verify }
 tasks.named('jar', Jar) {
     preserveFileTimestamps = false
@@ -68,13 +71,15 @@ def main():
         root = Path(tmp)
         home = root / "gradle-home"
         cold, cold_code = build(root, home, "cold", 1, 10)
-        warm, warm_code = build(root, home, "warm-resource", 1, 20)
+        warm, warm_code = build(root, home, "warm-identical", 1, 10)
+        resource_only, resource_code = build(root, home, "warm-resource", 1, 20)
         changed, changed_code = build(root, home, "changed-java", 2, 20)
         fresh, fresh_code = build(root, home, "forced-fresh", 2, 20, cache=False)
         assert cold[":compileJava"] == "EXECUTED"
         assert warm[":compileJava"] == "FROM-CACHE", warm
         assert warm[":compileTestJava"] == "FROM-CACHE", warm
-        assert cold_code == warm_code
+        assert resource_only[":compileJava"] == "FROM-CACHE", resource_only
+        assert cold_code == warm_code == resource_code
         assert changed[":compileJava"] == "EXECUTED", changed
         assert changed_code != cold_code and changed_code == fresh_code
         assert fresh[":compileJava"] == "EXECUTED", fresh
