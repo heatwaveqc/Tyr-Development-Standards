@@ -132,7 +132,28 @@ def verify_main_ci(e, read):
     j = read(f"repos/{repo}/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")
     jobs = j["jobs"]
     require(j["total_count"] == len(jobs) and any(x["name"] == "module / verify" for x in jobs), "Incomplete module CI job coverage")
-    require(all(x["conclusion"] == "success" and x["steps"] and all(y["conclusion"] == "success" for y in x["steps"]) for x in jobs), "CI contains failed, missing or skipped checks")
+    require(all(x["conclusion"] == "success" and x["steps"] for x in jobs), "CI contains failed or missing jobs")
+    for job in jobs:
+        steps = job["steps"]
+        if job["name"] == "module / verify" and any(s.get("name") == "Classify exact candidate and verify full baseline" for s in steps):
+            # The scope-aware job has one deliberately skipped step on a full
+            # main build. No partial or lightweight lane is release evidence.
+            expected = ("Checkout exact candidate", "Verify checkout and toolchain selection",
+                        "Classify exact candidate and verify full baseline",
+                        "Retain Markdown-only validation evidence",
+                        "Run actions/setup-java@v4", "Run gradle/actions/setup-gradle@v4",
+                        "Compile, run module checks, build local JAR",
+                        "Retain separate bounded-CI diagnostic evidence",
+                        "Verify tests, JAR metadata and record artifact provenance",
+                        "Retain verification evidence")
+            names = [s.get("name") for s in steps]
+            require(len(names) == len(set(names)) and all(n in names for n in expected)
+                    and [names.index(n) for n in expected] == sorted(names.index(n) for n in expected),
+                    "Incomplete scope-aware full CI steps")
+            require(all(s["conclusion"] == ("skipped" if s.get("name") == expected[3] else "success")
+                        for s in steps), "CI did not complete full validation lane")
+        else:
+            require(all(s["conclusion"] == "success" for s in steps), "CI contains failed, missing or skipped checks")
     a = read(f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100")
     require(a["total_count"] == len(a["artifacts"]), "Incomplete CI artifact inventory")
     evidence = [x for x in a["artifacts"] if x["name"] == f"module-ci-evidence-{run}-{attempt}" and not x["expired"] and x["size_in_bytes"] > 0]

@@ -49,9 +49,11 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(read_only,setup)
                 self.assertIn("gradle-home-cache-includes: |\n            caches/modules-2\n",setup+"\n")
                 self.assertNotIn("cache-encryption-key",setup)
-                self.assertNotIn("caches/build-cache",setup)
+                self.assertNotIn("caches/build-cache",setup) if name == "module-release.yml" else self.assertIn("inputs.compile_output_cache",setup)
                 if name == "standalone-module-ci.yml":
-                    self.assertIn('gradle --no-daemon --rerun-tasks check jar > "$log" 2>&1 || status=$?', source)
+                    self.assertIn('args=(--no-daemon --no-build-cache --rerun-tasks check jar)', source)
+                    self.assertIn('args=(--no-daemon --no-configuration-cache --console=plain --build-cache --init-script "$init" check jar)',source)
+                    self.assertIn("t.outputs.doNotCacheIf",source)
                 else:
                     self.assertIn("run: gradle --no-daemon --rerun-tasks check jar",source)
 
@@ -67,7 +69,7 @@ class ReleaseTests(unittest.TestCase):
             stub = root / "gradle"
             stub.write_text("#!" + sys.executable + "\n"
                             "import os, sys\n"
-                            "assert sys.argv[1:] == ['--no-daemon', '--rerun-tasks', 'check', 'jar']\n"
+                            "assert sys.argv[1:] == ['--no-daemon', '--no-build-cache', '--rerun-tasks', 'check', 'jar']\n"
                             "print('漢' * 400000, flush=True)\n"
                             "print('\\n' * 10000, flush=True)\n"
                             "print('::error::ACTIONABLE_ERROR', flush=True)\n"
@@ -75,7 +77,7 @@ class ReleaseTests(unittest.TestCase):
             stub.chmod(0o755)
             for status in (0, 7):
                 with self.subTest(status=status):
-                    env = dict(os.environ, RUNNER_TEMP=tmp, PATH=tmp + os.pathsep + os.environ["PATH"], TEST_STATUS=str(status))
+                    env = dict(os.environ, RUNNER_TEMP=tmp, PATH=tmp + os.pathsep + os.environ["PATH"], TEST_STATUS=str(status), TYR_COMPILE_CACHE="false")
                     result = subprocess.run(["bash", "-c", script], env=env, cwd=root,
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
                     self.assertEqual(result.returncode, status)
@@ -155,6 +157,31 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(m, "api", side_effect=[dict(object=dict(sha=SHA)),run,
                    dict(total_count=1,jobs=[dict(name="module / verify",conclusion="success",steps=[dict(conclusion="skipped")])])]), self.assertRaises(ValueError):
             m.verify_ci(request())
+
+    def test_scope_aware_release_evidence_requires_complete_full_lane(self):
+        from unittest.mock import Mock
+        run = dict(head_sha=SHA,head_branch="main",event="push",path=".github/workflows/module-ci.yml",
+                   status="completed",conclusion="success",run_attempt=1,referenced_workflows=[
+                   dict(path=f"heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@{PIN}",sha=PIN)])
+        names = ["Checkout exact candidate","Verify checkout and toolchain selection",
+                 "Classify exact candidate and verify full baseline","Retain Markdown-only validation evidence",
+                 "Run actions/setup-java@v4","Run gradle/actions/setup-gradle@v4",
+                 "Compile, run module checks, build local JAR","Retain separate bounded-CI diagnostic evidence",
+                 "Verify tests, JAR metadata and record artifact provenance","Retain verification evidence"]
+        steps = [dict(name=n,conclusion="skipped" if i==3 else "success") for i,n in enumerate(names)]
+        artifacts=dict(total_count=1,artifacts=[dict(name="module-ci-evidence-123-1",expired=False,size_in_bytes=10,id=789)])
+        def verify(steps):
+            jobs=dict(total_count=1,jobs=[dict(name="module / verify",conclusion="success",steps=steps)])
+            return m.verify_main_ci(request(),Mock(side_effect=[dict(object=dict(sha=SHA)),run,jobs,artifacts]))
+        self.assertEqual(verify(steps)["artifact_id"],789)
+        for i in range(len(steps)):
+            bad=[dict(s) for s in steps]
+            bad[i]["conclusion"]="success" if i==3 else "skipped"
+            with self.subTest(i=i),self.assertRaises(ValueError):
+                verify(bad)
+        for bad in (steps[:2]+steps[3:],steps[:5]+steps[6:],steps+[steps[0]],list(reversed(steps))):
+            with self.assertRaises(ValueError):
+                verify(bad)
 
     def test_exact_main_dispatched_ci_requires_known_actor(self):
         e=request()
