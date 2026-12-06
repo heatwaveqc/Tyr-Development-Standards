@@ -1,5 +1,9 @@
 import base64
 import json
+import os
+import subprocess
+import sys
+import textwrap
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,7 +50,43 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn("gradle-home-cache-includes: |\n            caches/modules-2\n",setup+"\n")
                 self.assertNotIn("cache-encryption-key",setup)
                 self.assertNotIn("caches/build-cache",setup)
-                self.assertIn("run: gradle --no-daemon --rerun-tasks check jar",source)
+                if name == "standalone-module-ci.yml":
+                    self.assertIn('gradle --no-daemon --rerun-tasks check jar > "$log" 2>&1 || status=$?', source)
+                else:
+                    self.assertIn("run: gradle --no-daemon --rerun-tasks check jar",source)
+
+    def test_module_ci_bounded_diagnostics_preserve_command_and_status(self):
+        source = (Path(__file__).resolve().parents[1] / ".github/workflows/standalone-module-ci.yml").read_text()
+        step = source.split("- name: Compile, run module checks, build local JAR", 1)[1].split("\n      - name:", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        self.assertIn("always() && !cancelled()", source)
+        self.assertIn("module-ci-diagnostics-", source)
+        self.assertIn("module-ci-evidence-", source)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub = root / "gradle"
+            stub.write_text("#!" + sys.executable + "\n"
+                            "import os, sys\n"
+                            "assert sys.argv[1:] == ['--no-daemon', '--rerun-tasks', 'check', 'jar']\n"
+                            "print('漢' * 400000, flush=True)\n"
+                            "print('\\n' * 10000, flush=True)\n"
+                            "print('::error::ACTIONABLE_ERROR', flush=True)\n"
+                            "sys.exit(int(os.environ['TEST_STATUS']))\n")
+            stub.chmod(0o755)
+            for status in (0, 7):
+                with self.subTest(status=status):
+                    env = dict(os.environ, RUNNER_TEMP=tmp, PATH=tmp + os.pathsep + os.environ["PATH"], TEST_STATUS=str(status))
+                    result = subprocess.run(["bash", "-c", script], env=env, cwd=root,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+                    self.assertEqual(result.returncode, status)
+                    self.assertLess(len(result.stdout), 8192 if status else 2048)
+                    log = root / "tyr-module-diagnostics/gradle.log"
+                    self.assertGreater(log.stat().st_size, 1000000)
+                    if status:
+                        self.assertIn(b"ACTIONABLE_ERROR", result.stdout)
+                        self.assertNotIn(b"\n::error::", result.stdout)
+                    else:
+                        self.assertNotIn(b"ACTIONABLE_ERROR", result.stdout)
 
     def test_version(self):
         for v in ["0.1.0-dev", "1.2.3", "1.2.3-rc.1"]:
