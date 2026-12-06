@@ -1135,6 +1135,12 @@ def bounded_output(result,run_id,run_attempt,*,profile=None):
             for k in ("before","after"):
                 if isinstance(value.get(k),dict):
                     projected[k]=row(value[k],include_diagnostic=False)
+                    baseline_digest=value[k].get("baseline")
+                    if isinstance(baseline_digest,str) and re.fullmatch(r"[0-9a-f]{64}",baseline_digest):
+                        projected[k]["baseline_digest"]=baseline_digest
+                    auth=value[k].get("authorization")
+                    if isinstance(auth,dict) and ident(auth.get("review_id")):
+                        projected[k]["grant_id"]=auth["review_id"]
                     nested=diagnostic(value[k].get("diagnostic"))
                     if nested:
                         projected[k]["diagnostic"]=nested
