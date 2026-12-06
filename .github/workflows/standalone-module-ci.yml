@@ -48,7 +48,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ inputs.gradle_version }}
-          cache-disabled: true
+          # Reuse downloaded dependencies, not candidate build outputs or credentials.
+          cache-disabled: false
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
+          gradle-home-cache-includes: |
+            caches/modules-2
       - name: Compile, run module checks, build local JAR
         run: gradle --no-daemon --rerun-tasks check jar
       - name: Verify tests, JAR metadata and record artifact provenance
