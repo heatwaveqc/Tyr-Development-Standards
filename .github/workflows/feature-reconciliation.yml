@@ -18,6 +18,11 @@ on:
         description: JSON array of explicitly delegated writer logins
         required: true
         type: string
+      experiment_refs:
+        description: JSON array of explicitly approved exact experimental branch names; no patterns
+        required: false
+        type: string
+        default: '[]'
       phase:
         required: true
         type: string
@@ -58,6 +63,7 @@ jobs:
           TYR_TARGETS: ${{ inputs.targets }}
           TYR_PACKWIZ_TARGETS: ${{ inputs.packwiz_targets }}
           TYR_WRITERS: ${{ inputs.writers }}
+          TYR_EXPERIMENT_REFS: ${{ inputs.experiment_refs }}
           TYR_PHASE: ${{ inputs.phase }}
           TYR_TOOLING_REF: ${{ inputs.tooling_ref }}
         run: |
