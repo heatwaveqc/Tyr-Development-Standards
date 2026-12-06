@@ -227,7 +227,10 @@ jobs:
           import org.gradle.api.tasks.compile.JavaCompile
           gradle.settingsEvaluated { s ->
               // Use only the local Gradle cache, never a configured remote service.
-              s.buildCache.remote = null
+              if (s.buildCache.remote != null) {
+                  s.buildCache.remote.enabled = false
+                  s.buildCache.remote.push = false
+              }
               s.buildCache.local.enabled = true
           }
           gradle.projectsEvaluated {
@@ -274,6 +277,8 @@ jobs:
                       if task in (":compileJava", ":compileTestJava"):
                           compile_outcomes[task] = outcome
           print("Gradle task outcomes:", dict(sorted(outcomes.items())), "Java compilation:", compile_outcomes)
+          import json
+          path.with_name('task-outcomes.json').write_text(json.dumps({'counts': dict(sorted(outcomes.items())), 'java_compile': compile_outcomes}, sort_keys=True) + '\n')
           if status:
               # Limit the bytes read as well as the emitted text. Prefix every
               # line so candidate output cannot become a workflow command.
@@ -295,6 +300,7 @@ jobs:
           path: |
             ${{ runner.temp }}/tyr-module-diagnostics/gradle.log
             ${{ runner.temp }}/tyr-module-diagnostics/command.txt
+            ${{ runner.temp }}/tyr-module-diagnostics/task-outcomes.json
             build/diagnostics/static/*.log
             build/diagnostics/static/summary.json
           if-no-files-found: ignore
