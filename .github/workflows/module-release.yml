@@ -118,7 +118,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ inputs.gradle_version }}
-          cache-disabled: true
+          # Reuse downloaded dependencies, not candidate build outputs or credentials.
+          cache-disabled: false
+          cache-read-only: true
+          gradle-home-cache-includes: |
+            caches/modules-2
       - name: Build and test exact module source (no game boot)
         working-directory: source
         run: gradle --no-daemon --rerun-tasks check jar
