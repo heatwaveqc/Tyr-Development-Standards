@@ -54,7 +54,42 @@ jobs:
           gradle-home-cache-includes: |
             caches/modules-2
       - name: Compile, run module checks, build local JAR
-        run: gradle --no-daemon --rerun-tasks check jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tyr-module-diagnostics"
+          log="$RUNNER_TEMP/tyr-module-diagnostics/gradle.log"
+          status=0
+          gradle --no-daemon --rerun-tasks check jar > "$log" 2>&1 || status=$?
+          python3 - "$log" "$status" <<'PY'
+          import pathlib, sys
+          path, status = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+          size = path.stat().st_size
+          print(f"Module checks: exit={status}; full diagnostic bytes={size}; separate module-ci-diagnostics artifact")
+          if status:
+              # Limit the bytes read as well as the emitted text. Prefix every
+              # line so candidate output cannot become a workflow command.
+              with path.open("rb") as stream:
+                  stream.seek(max(0, size - 7168))
+                  data = stream.read(7168)
+              safe = data.decode("utf-8", errors="replace")
+              safe = "".join(c if c.isprintable() or c in "\n\t" else "?" for c in safe)
+              excerpt = "\n".join("diagnostic | " + line for line in safe.split("\n"))
+              print("Bounded failure excerpt (tail; may be truncated):")
+              print("| " + excerpt.encode("utf-8")[-6144:].decode("utf-8", errors="ignore"))
+          PY
+          exit "$status"
+      - name: Retain separate bounded-CI diagnostic evidence
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: module-ci-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/tyr-module-diagnostics/gradle.log
+            build/diagnostics/static/*.log
+            build/diagnostics/static/summary.json
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Verify tests, JAR metadata and record artifact provenance
         shell: bash
         env:
