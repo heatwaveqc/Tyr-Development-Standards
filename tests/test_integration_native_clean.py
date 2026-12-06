@@ -229,6 +229,29 @@ class NegativeObservationTests(unittest.TestCase):
             self.assertEqual(m.eligible(api,ROW,POLICY,cfg,negative_observation=True),pr)
             with self.assertRaisesRegex(ValueError,"native mergeability"):
                 m.eligible(api,ROW,POLICY,cfg)
+    def test_read_only_pending_ci_exposes_binding_without_receipt_or_authority(self):
+        for checks in ([], [{"status":"in_progress","conclusion":None}]):
+            with self.subTest(checks=checks), \
+                 patch.object(m,"eligible",return_value={"mergeable_state":"blocked"}), \
+                 patch.object(m,"baseline",return_value="verified"), \
+                 patch.object(ordinary,"observe_failure") as negative, \
+                 patch.object(ordinary,"observe") as positive, \
+                 patch.object(m.existing,"authorization") as auth:
+                result=m.evaluate(API(),dict(ROW,head_checks=checks),POLICY,
+                                  configuration("native"),lambda _:b"",observe_only=True)
+                self.assertEqual(result["state"],"blocked")
+                self.assertEqual(result["reason"],"CI pending or not yet visible; binding only")
+                self.assertEqual(result["snapshot"]["candidate"],CANDIDATE)
+                self.assertNotIn("receipt",result)
+                self.assertNotIn("authorization",result)
+                negative.assert_not_called()
+                positive.assert_not_called()
+                auth.assert_not_called()
+                projected=m.bounded_output({"state":"shadow","results":[result]},1,1)["results"][0]
+                self.assertEqual(projected["snapshot"],result["snapshot"])
+                self.assertEqual(projected["reason"],result["reason"])
+                self.assertEqual(projected["state"],"blocked")
+
     def test_shadow_reports_exact_failed_ci_without_grant_or_positive_receipt(self):
         with patch.object(m,"eligible",return_value={"mergeable_state":"blocked"}), \
              patch.object(m,"baseline",return_value="verified"), \
