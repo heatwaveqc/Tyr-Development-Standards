@@ -90,16 +90,28 @@ class ClassifierTests(unittest.TestCase):
                    path=".github/workflows/module-ci.yml", referenced_workflows=[
                        dict(path="heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@" + pin, sha=pin)])
         artifact = dict(id=9, name="module-ci-evidence-123-1", expired=False, size_in_bytes=100)
-        read = Mock(side_effect=[dict(workflow_runs=[run]), dict(artifacts=[artifact])])
+        read = Mock(side_effect=[dict(total_count=1,workflow_runs=[run]), dict(artifacts=[artifact])])
         self.assertEqual(ns["full_baseline"]("owner/repo", self.base, pin, read), dict(run=123, attempt=1, artifact=9))
         for changed in (dict(run, head_sha="b"*40), dict(run, event="pull_request"),
                         dict(run, referenced_workflows=[]), dict(run, conclusion="failure")):
-            self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin, Mock(return_value=dict(workflow_runs=[changed]))))
+            self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin, Mock(return_value=dict(total_count=1,workflow_runs=[changed]))))
+        for login, uid in (("heatwaveqc", 22598785), ("github-actions[bot]", 41898282)):
+            dispatch = dict(run, event="workflow_dispatch", actor=dict(login=login,id=uid),
+                            triggering_actor=dict(id=uid))
+            self.assertEqual(ns["full_baseline"]("owner/repo", self.base, pin,
+                Mock(side_effect=[dict(total_count=1,workflow_runs=[dispatch]),dict(artifacts=[artifact])])),
+                dict(run=123,attempt=1,artifact=9))
+            for bad in (dict(dispatch, actor=dict(login="other",id=1)),
+                        dict(dispatch, triggering_actor=dict(id=1))):
+                self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin,
+                    Mock(return_value=dict(total_count=1,workflow_runs=[bad]))))
+        self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin,
+            Mock(return_value=dict(total_count=101,workflow_runs=[run]))))
         newer = dict(run, id=124, conclusion="failure")
-        self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin, Mock(return_value=dict(workflow_runs=[run, newer]))))
+        self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin, Mock(return_value=dict(total_count=2,workflow_runs=[run, newer]))))
         for bad in ([], [dict(artifact, expired=True)], [dict(artifact, name="module-ci-markdown-123-1")]):
             self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin,
-                Mock(side_effect=[dict(workflow_runs=[run]), dict(artifacts=bad)])))
+                Mock(side_effect=[dict(total_count=1,workflow_runs=[run]), dict(artifacts=bad)])))
 
 if __name__ == "__main__":
     unittest.main()

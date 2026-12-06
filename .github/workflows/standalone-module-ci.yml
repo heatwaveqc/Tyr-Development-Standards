@@ -21,6 +21,11 @@ on:
         required: false
         default: ''
         type: string
+      compile_output_cache:
+        description: 'Opt-in only after audited JavaCompile inputs; never caches validation or release outputs'
+        type: boolean
+        default: false
+        required: false
 permissions:
   contents: read
   actions: read
@@ -100,20 +105,30 @@ jobs:
           def full_baseline(repository, base, pin, read=get_json):
               prefix = "/repos/" + repository + "/actions/"
               runs = read(prefix + "workflows/module-ci.yml/runs?head_sha=" + base +
-                          "&event=push&per_page=10")
+                          "&per_page=100")
               expected = "heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@" + pin
-              rows = runs["workflow_runs"]
+              all_rows = runs["workflow_runs"]
+              if runs["total_count"] != len(all_rows):
+                  return None
+              rows = [row for row in all_rows if row.get("head_branch") == "main"
+                      and row.get("event") in ("push", "workflow_dispatch")]
               if not rows:
                   return None
               # Never fall back past a newer pending or failed exact-main run.
               for run in [max(rows, key=lambda row: row["id"])]:
                   if not (run["head_sha"] == base and run["head_branch"] == "main"
-                          and run["event"] == "push" and run["status"] == "completed"
+                          and run["event"] in ("push", "workflow_dispatch") and run["status"] == "completed"
                           and run["conclusion"] == "success"
                           and run["path"] == ".github/workflows/module-ci.yml"
                           and any(w["path"] == expected and w["sha"] == pin
                                   for w in run.get("referenced_workflows", []))):
                       continue
+                  if run["event"] == "workflow_dispatch":
+                      actor = run.get("actor", {})
+                      if ((actor.get("login"), actor.get("id")) not in
+                              (("heatwaveqc", 22598785), ("github-actions[bot]", 41898282))
+                              or run.get("triggering_actor", {}).get("id") != actor["id"]):
+                          continue
                   run_id, attempt = run["id"], run["run_attempt"]
                   if type(run_id) is not int or type(attempt) is not int:
                       continue
@@ -199,25 +214,81 @@ jobs:
         if: ${{ steps.scope.outputs.mode == 'full' }}
         with:
           gradle-version: ${{ inputs.gradle_version }}
-          # Reuse downloaded dependencies, not candidate build outputs or credentials.
+          # Only reviewed opt-in compilation outputs; all tests and verification remain fresh.
           cache-disabled: false
           cache-read-only: ${{ github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch') }}
           gradle-home-cache-includes: |
             caches/modules-2
+            ${{ inputs.compile_output_cache && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]')) && 'caches/build-cache-1' || 'caches/modules-2' }}
       - name: Compile, run module checks, build local JAR
         if: ${{ steps.scope.outputs.mode == 'full' }}
         shell: bash
+        env:
+          TYR_COMPILE_CACHE: ${{ inputs.compile_output_cache && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]')) }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/tyr-module-diagnostics"
           log="$RUNNER_TEMP/tyr-module-diagnostics/gradle.log"
           status=0
-          gradle --no-daemon --rerun-tasks check jar > "$log" 2>&1 || status=$?
+          if [[ "${TYR_COMPILE_CACHE:-false}" == true ]]; then
+            init="$RUNNER_TEMP/tyr-compile-cache.init.gradle"
+            cat > "$init" <<'GRADLE'
+          import org.gradle.api.tasks.PathSensitivity
+          import org.gradle.api.tasks.compile.JavaCompile
+          gradle.settingsEvaluated { s ->
+              // Use only the local Gradle cache, never a configured remote service.
+              if (s.buildCache.remote != null) {
+                  s.buildCache.remote.enabled = false
+                  s.buildCache.remote.push = false
+              }
+              s.buildCache.local.enabled = true
+          }
+          gradle.projectsEvaluated {
+              gradle.rootProject.allprojects { p ->
+                  p.tasks.configureEach { t ->
+                      def eligible = p == gradle.rootProject && t instanceof JavaCompile &&
+                          t.name in ['compileJava', 'compileTestJava']
+                      if (!eligible) {
+                          t.outputs.doNotCacheIf('Tyr: only audited Java compilation may be cached') { true }
+                      } else {
+                          t.inputs.property('tyrCompileCachePolicy', 'v1')
+                          // The default ABI fingerprint is supplemented by full
+                          // provider bytes and the reviewed local build contract.
+                          t.inputs.files(t.classpath).withPathSensitivity(PathSensitivity.NONE)
+                          t.inputs.files(p.files('build.gradle', 'settings.gradle', 'gradle.properties'),
+                              p.fileTree('dependencies')).withPathSensitivity(PathSensitivity.RELATIVE)
+                      }
+                  }
+              }
+          }
+          GRADLE
+            args=(--no-daemon --no-configuration-cache --console=plain --build-cache --init-script "$init" check jar)
+            command='gradle --no-daemon --no-configuration-cache --console=plain --build-cache --init-script <trusted-compile-cache-init> check jar'
+          else
+            args=(--no-daemon --no-build-cache --rerun-tasks check jar)
+            command='gradle --no-daemon --no-build-cache --rerun-tasks check jar'
+          fi
+          printf '%s\n' "$command" > "$RUNNER_TEMP/tyr-module-diagnostics/command.txt"
+          gradle "${args[@]}" > "$log" 2>&1 || status=$?
           python3 - "$log" "$status" <<'PY'
-          import pathlib, sys
+          import collections, pathlib, re, sys
           path, status = pathlib.Path(sys.argv[1]), int(sys.argv[2])
           size = path.stat().st_size
           print(f"Module checks: exit={status}; full diagnostic bytes={size}; separate module-ci-diagnostics artifact")
+          outcomes = collections.Counter()
+          compile_outcomes = {}
+          with path.open(encoding="utf-8", errors="replace") as stream:
+              for line in stream:
+                  match = re.fullmatch(r"> Task (:[\w:.-]+)(?: (FROM-CACHE|UP-TO-DATE|NO-SOURCE|SKIPPED|FAILED))?\s*", line)
+                  if match:
+                      task, outcome = match.groups()
+                      outcome = outcome or "EXECUTED"
+                      outcomes[outcome] += 1
+                      if task in (":compileJava", ":compileTestJava"):
+                          compile_outcomes[task] = outcome
+          print("Gradle task outcomes:", dict(sorted(outcomes.items())), "Java compilation:", compile_outcomes)
+          import json
+          path.with_name('task-outcomes.json').write_text(json.dumps({'counts': dict(sorted(outcomes.items())), 'java_compile': compile_outcomes}, sort_keys=True) + '\n')
           if status:
               # Limit the bytes read as well as the emitted text. Prefix every
               # line so candidate output cannot become a workflow command.
@@ -238,6 +309,8 @@ jobs:
           name: module-ci-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/tyr-module-diagnostics/gradle.log
+            ${{ runner.temp }}/tyr-module-diagnostics/command.txt
+            ${{ runner.temp }}/tyr-module-diagnostics/task-outcomes.json
             build/diagnostics/static/*.log
             build/diagnostics/static/summary.json
           if-no-files-found: ignore
@@ -286,7 +359,7 @@ jobs:
                          tree=git("rev-parse","HEAD^{tree}"), parents=git("show","-s","--format=%P","HEAD").split(),
                          run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
                          gradle_version=os.environ["GRADLE_VERSION"], mod_id=os.environ["MOD_ID"],
-                         command="gradle --no-daemon --rerun-tasks check jar", junit=counts,
+                         command=(pathlib.Path(os.environ["RUNNER_TEMP"]) / "tyr-module-diagnostics/command.txt").read_text().strip(), junit=counts,
                          jars=[dict(name=p.name, bytes=p.stat().st_size, sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in jars])
           if any(j["bytes"] == 0 for j in receipt["jars"]):
               raise SystemExit("Empty module JAR")

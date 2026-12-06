@@ -4,6 +4,8 @@ on:
     paths:
       - 'scripts/module_release.py'
       - 'scripts/test_module_release.py'
+      - 'scripts/verify_compile_cache_fixture.py'
+      - '.github/workflows/standalone-module-ci.yml'
       - 'scripts/module_dispatch.py'
       - 'scripts/test_module_dispatch.py'
       - '.github/workflows/module-dispatch.yml'
@@ -14,6 +16,8 @@ on:
     paths:
       - 'scripts/module_release.py'
       - 'scripts/test_module_release.py'
+      - 'scripts/verify_compile_cache_fixture.py'
+      - '.github/workflows/standalone-module-ci.yml'
       - 'scripts/module_dispatch.py'
       - 'scripts/test_module_dispatch.py'
       - '.github/workflows/module-dispatch.yml'
@@ -32,3 +36,24 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s scripts -p 'test_module_*.py' -v
+
+  compile-cache-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      matrix:
+        gradle: ['8.14.3', '9.2.1']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+          cache-disabled: true
+      - name: Cold, warm and changed-input Gradle fixture
+        run: python3 scripts/verify_compile_cache_fixture.py

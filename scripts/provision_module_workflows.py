@@ -5,9 +5,9 @@ from pathlib import Path
 import re
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates/module-workflows"
-PINS = dict(CI_PIN="c5fd03c6516afba909746b770f08370b91c051a7",
-            RELEASE_PIN="1e1e3985e6ae33bf95cacb5b7404302c7cbce9f8",
-            DISPATCH_PIN="ff5980e8a6697efc39dc02e6dcb53cdbc508f7ff")
+PINS = dict(CI_PIN="36e5713e7b2de10575a1bc8d4064c3e01ddba1be",
+            RELEASE_PIN="36e5713e7b2de10575a1bc8d4064c3e01ddba1be",
+            DISPATCH_PIN="36e5713e7b2de10575a1bc8d4064c3e01ddba1be")
 NAMES = ("module-ci.yml", "release.yml", "module-dispatch.yml")
 
 def render(mod_id, gradle_version, console_issue, keep_existing_ci=False,
