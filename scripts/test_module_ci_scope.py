@@ -95,6 +95,8 @@ class ClassifierTests(unittest.TestCase):
         for changed in (dict(run, head_sha="b"*40), dict(run, event="pull_request"),
                         dict(run, referenced_workflows=[]), dict(run, conclusion="failure")):
             self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin, Mock(return_value=dict(workflow_runs=[changed]))))
+        newer = dict(run, id=124, conclusion="failure")
+        self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin, Mock(return_value=dict(workflow_runs=[run, newer]))))
         for bad in ([], [dict(artifact, expired=True)], [dict(artifact, name="module-ci-markdown-123-1")]):
             self.assertIsNone(ns["full_baseline"]("owner/repo", self.base, pin,
                 Mock(side_effect=[dict(workflow_runs=[run]), dict(artifacts=bad)])))
