@@ -39,6 +39,7 @@ class FeatureRepairTests(unittest.TestCase):
         self.out.mkdir()
         self.addCleanup(lambda: __import__("shutil").rmtree(self.out))
         self.repo="example/pack"
+        self.branch="feature/repair"
         self.env={"GITHUB_REPOSITORY":self.repo,"GITHUB_EVENT_NAME":"issue_comment","GITHUB_REF":"refs/heads/main","TYR_TARGETS":'["integration"]',"TYR_PACKWIZ_TARGETS":'["integration"]',"TYR_WRITERS":'["owner"]',"TYR_PHASE":"preview","TYR_TOOLING_REF":"1"*40,"GITHUB_RUN_ID":"1","GITHUB_RUN_ATTEMPT":"1"}
         self.event={"repository":{"full_name":self.repo,"default_branch":"main"},"issue":{"number":12,"pull_request":{ "url":"fixture"}},"comment":{"user":{"login":"owner"},"author_association":"OWNER","body":""},"sender":{"login":"owner"}}
         self.remote=self.head
@@ -51,12 +52,12 @@ class FeatureRepairTests(unittest.TestCase):
         Path("pack.toml").write_text('name = "fixture"\n[index]\nfile = "index.toml"\nhash-format = "sha256"\nhash = "'+locks.digest(index)+'"\n')
     def read(self,path):
         if path=="/pulls/12":
-            return {"state":"open","draft":True,"head":{"ref":"feature/repair","sha":self.remote,"repo":{"full_name":self.repo}},"base":{"ref":"integration","sha":self.base,"repo":{"full_name":self.repo}}}
-        if path=="/git/ref/heads/feature/repair": return {"object":{"sha":self.remote}}
+            return {"state":"open","draft":True,"head":{"ref":self.branch,"sha":self.remote,"repo":{"full_name":self.repo}},"base":{"ref":"integration","sha":self.base,"repo":{"full_name":self.repo}}}
+        if path=="/git/ref/heads/"+self.branch: return {"object":{"sha":self.remote}}
         if path=="/git/ref/heads/integration": return {"object":{"sha":self.base}}
         raise AssertionError(path)
     def push(self,repo,branch,old,new):
-        self.assertEqual((repo,branch,old),(self.repo,"feature/repair",self.remote))
+        self.assertEqual((repo,branch,old),(self.repo,self.branch,self.remote))
         self.assertEqual(self.g("rev-parse",new+"^"),old)
         self.pushes.append(new)
         self.remote=new
@@ -127,6 +128,30 @@ class FeatureRepairTests(unittest.TestCase):
             self.event["comment"]["body"]="/feature-reconcile preview refresh "+self.remote+" "+self.base
             with self.assertRaises(ValueError):
                 r.run(self.env,self.event,read,self.push,self.out)
+        self.assertFalse(self.pushes)
+    def test_exact_experiment_requires_local_allowlist(self):
+        self.branch="experiment/provider-refresh"
+        with self.assertRaisesRegex(ValueError,"unapproved feature or target"):
+            self.invoke()
+        self.env["TYR_EXPERIMENT_REFS"]='["experiment/other"]'
+        with self.assertRaisesRegex(ValueError,"unapproved feature or target"):
+            self.invoke()
+        self.env["TYR_EXPERIMENT_REFS"]='["experiment/provider-refresh"]'
+        p=self.invoke()
+        self.assertFalse(p["published"])
+        self.assertEqual(p["changed_paths"],["index.toml","pack.toml"])
+        a=self.invoke(tree=p["tree"])
+        self.assertTrue(a["published"])
+        self.assertEqual(len(self.pushes),1)
+    def test_experiment_policy_rejects_wildcard_and_shared_target(self):
+        for invalid in ('["experiment/*"]','["main"]','["experiment/a","experiment/a"]','"experiment/a"'):
+            self.env["TYR_EXPERIMENT_REFS"]=invalid
+            with self.assertRaisesRegex(ValueError,"invalid exact experiment ref policy"):
+                self.invoke()
+        self.env["TYR_TARGETS"]='["integration","experiment/shared"]'
+        self.env["TYR_EXPERIMENT_REFS"]='["experiment/shared"]'
+        with self.assertRaisesRegex(ValueError,"invalid exact experiment ref policy"):
+            self.invoke()
         self.assertFalse(self.pushes)
     def test_refresh_noop(self):
         p=self.invoke()

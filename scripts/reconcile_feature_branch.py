@@ -15,6 +15,7 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SHA = helper.SHA
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 FEATURE = re.compile(r"(?:feature|fix)/[A-Za-z0-9][A-Za-z0-9._/-]{0,149}")
+EXPERIMENT = re.compile(r"experiment/[A-Za-z0-9][A-Za-z0-9._/-]{0,149}")
 
 
 def require(ok, why):
@@ -28,10 +29,12 @@ def config(env):
     targets=json.loads(env["TYR_TARGETS"])
     packs=json.loads(env["TYR_PACKWIZ_TARGETS"])
     writers=json.loads(env["TYR_WRITERS"])
+    experiments=json.loads(env.get("TYR_EXPERIMENT_REFS","[]"))
     require(isinstance(targets,list) and bool(targets) and all(isinstance(x,str) and helper.REF.fullmatch(x) for x in targets) and len(set(targets))==len(targets),"invalid target policy")
     require(isinstance(packs,list) and all(isinstance(x,str) for x in packs) and len(set(packs))==len(packs) and set(packs)<=set(targets),"invalid Packwiz target policy")
     require(isinstance(writers,list) and bool(writers) and all(isinstance(x,str) and LOGIN.fullmatch(x) for x in writers) and len(set(writers))==len(writers),"invalid writer policy")
-    return repo,targets,packs,writers
+    require(isinstance(experiments,list) and all(isinstance(x,str) and EXPERIMENT.fullmatch(x) and x not in targets for x in experiments) and len(set(experiments))==len(experiments),"invalid exact experiment ref policy")
+    return repo,targets,packs,writers,experiments
 
 
 def command(event, env, writers):
@@ -50,12 +53,12 @@ def command(event, env, writers):
     return n,p[2],p[3],p[4],p[5] if apply else None
 
 
-def live(read, repo, n, head, base, targets, default):
+def live(read, repo, n, head, base, targets, default, experiments=()):
     p=read("/pulls/"+str(n))
     h,b=p["head"],p["base"]
     branch,target=h["ref"],b["ref"]
     require(p["state"]=="open" and h["repo"]["full_name"]==repo and b["repo"]["full_name"]==repo,"open same-repository PR required")
-    require(FEATURE.fullmatch(branch) and branch not in targets and branch!=default and target in targets and target!=branch,"unapproved feature or target")
+    require((FEATURE.fullmatch(branch) or branch in experiments) and branch not in targets and branch!=default and target in targets and target!=branch,"unapproved feature or target")
     require(helper.git("check-ref-format","refs/heads/"+branch,check=False).returncode==0,"invalid feature ref")
     # PR base.sha can lag the live target ref for stale/conflicting PRs.
     # Base repository/name remain checked above; the exact live target ref
@@ -92,10 +95,10 @@ def tree_for(mode, head, base, pack):
 
 
 def run(env, event, read, push, out):
-    repo,targets,packs,writers=config(env)
+    repo,targets,packs,writers,experiments=config(env)
     n,mode,head,base,expected=command(event,env,writers)
     default=event["repository"]["default_branch"]
-    branch,target=live(read,repo,n,head,base,targets,default)
+    branch,target=live(read,repo,n,head,base,targets,default,experiments)
     before=helper.tip("HEAD")
     require(not helper.git("status","--porcelain").stdout.strip(),"dirty trusted checkout")
     tree,parents,info,paths=tree_for(mode,head,base,target in packs)
@@ -108,7 +111,7 @@ def run(env, event, read, push, out):
     def save():
         (out/"receipt.json").write_text(json.dumps(report,indent=2)+"\n")
     save()
-    require(live(read,repo,n,head,base,targets,default)==(branch,target),"PR identity moved")
+    require(live(read,repo,n,head,base,targets,default,experiments)==(branch,target),"PR identity moved")
     if expected is not None:
         require(tree==expected,"reviewed tree mismatch")
         if mode=="refresh" and not paths:
@@ -119,7 +122,7 @@ def run(env, event, read, push, out):
                 args+=["-p",parent]
             commit=helper.oid(helper.git(*args,input=f"feature: {mode} PR #{n}\n\nBase {base}\nHead {head}\nReviewed tree {tree}\n").stdout.strip())
             require(helper.ancestor(head,commit),"not fast-forward")
-            require(live(read,repo,n,head,base,targets,default)==(branch,target),"PR identity moved before push")
+            require(live(read,repo,n,head,base,targets,default,experiments)==(branch,target),"PR identity moved before push")
             report["candidate"]=commit
             save()
             push(repo,branch,head,commit)
@@ -127,7 +130,7 @@ def run(env, event, read, push, out):
             report["published"]=True
             save()
             try:
-                require(live(read,repo,n,commit,base,targets,default)==(branch,target),"PR identity moved after push")
+                require(live(read,repo,n,commit,base,targets,default,experiments)==(branch,target),"PR identity moved after push")
             except (ValueError,KeyError,TypeError,subprocess.SubprocessError):
                 report["stale_after_publish"]=True
                 save()

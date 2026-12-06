@@ -19,6 +19,7 @@ jobs:
       targets: '["test/full-integration"]'
       packwiz_targets: '["test/full-integration"]'
       writers: '["example-owner"]'
+      experiment_refs: '[]' # Optional exact experiment/* branch names, reviewed locally
       phase: preview
   apply:
     if: ${{ github.event.issue.pull_request && github.event.comment.user.login == 'example-owner' && startsWith(github.event.comment.body, '/feature-reconcile apply ') }}
@@ -31,4 +32,5 @@ jobs:
       targets: '["test/full-integration"]'
       packwiz_targets: '["test/full-integration"]'
       writers: '["example-owner"]'
+      experiment_refs: '[]' # Optional exact experiment/* branch names, reviewed locally
       phase: apply

@@ -114,7 +114,9 @@ Packwiz opt-ins, and locally delegated writer logins. Use separate read-only
 preview and contents-write apply jobs; do not grant write permission to preview.
 This optional route is distinct from create-only integration candidate publication.
 
-On the existing open same-repository feature/fix PR (drafts included), an
+Optional `experiment_refs` is a default-empty JSON array of exact `experiment/` branch names approved in the consumer's trusted caller. No wildcard or arbitrary shared-ref exception is supported; targets and the default branch remain forbidden destinations. Configure identical values for preview and apply and remove the exception when its workstream is complete. All existing owner, PR identity, lease, review and lock-only refresh checks remain mandatory.
+
+On the existing open same-repository feature/fix or explicitly listed experimental PR (drafts included), an
 authorized feature writer comments:
 
     /feature-reconcile preview refresh HEAD_SHA BASE_SHA
