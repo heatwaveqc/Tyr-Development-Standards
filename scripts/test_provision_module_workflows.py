@@ -14,7 +14,11 @@ class ProvisionTests(unittest.TestCase):
         release=files[".github/workflows/release.yml"]
         bridge=files[".github/workflows/module-dispatch.yml"]
         self.assertIn("mod_id: tyr_example",ci)
-        self.assertEqual(PINS["CI_PIN"], "c5fd03c6516afba909746b770f08370b91c051a7")
+        self.assertEqual(PINS["CI_PIN"], "36e5713e7b2de10575a1bc8d4064c3e01ddba1be")
+        self.assertEqual(PINS["RELEASE_PIN"], PINS["CI_PIN"])
+        self.assertEqual(PINS["DISPATCH_PIN"], PINS["CI_PIN"])
+        self.assertIn("actions: read", ci)
+        self.assertNotIn("compile_output_cache: true", ci)
         self.assertIn(PINS["CI_PIN"],ci)
         self.assertIn("ci_pin: " + PINS["CI_PIN"], release)
         self.assertIn("ci_pin: " + PINS["CI_PIN"], bridge)

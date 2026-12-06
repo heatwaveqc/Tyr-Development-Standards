@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   module:
     uses: heatwaveqc/Tyr-Development-Standards/.github/workflows/standalone-module-ci.yml@@@CI_PIN@@
