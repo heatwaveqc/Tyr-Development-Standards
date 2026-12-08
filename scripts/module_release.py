@@ -14,6 +14,8 @@ import time
 import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
+from tyr_repository_identity import (validate_environment, authorized_dispatch_actor,
+                                     owner_matches, HUMAN_LOGIN, ORG_LOGIN)
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 MOD = re.compile(r"[a-z][a-z0-9_]+\Z")
@@ -47,7 +49,7 @@ def pages(path):
 
 def identity(e):
     repo, mod = e["GITHUB_REPOSITORY"], e["MOD_ID"]
-    require(re.fullmatch(r"heatwaveqc/[A-Za-z0-9._-]+", repo), "Not a Tyr repository")
+    validate_environment(repo, e)
     require(MOD.fullmatch(mod), "Invalid native mod ID")
     return repo, mod
 
@@ -60,7 +62,7 @@ def stage_request(e):
         from module_dispatch import verify_bridge_request
         verify_bridge_request(e, api, dt.datetime.now(dt.timezone.utc))
     else:
-        require(e["GITHUB_ACTOR"] == e["GITHUB_TRIGGERING_ACTOR"] == "heatwaveqc", "Only repository owner may stage or retry")
+        require(authorized_dispatch_actor(e), "Only authorized human may stage or retry")
     require(e.get("RELEASE_ENABLED") == "true", "Distribution not enabled after rights review")
     require(SHA.fullmatch(e.get("SOURCE_SHA", "")) and e["SOURCE_SHA"] == e["GITHUB_SHA"], "Exact dispatched main source SHA required")
     valid_version(e["VERSION"])
@@ -81,7 +83,7 @@ def select_stage(e, read=api, list_pages=pages):
     if any(supplied) or e.get("BRIDGE_REQUEST"):
         require(all(supplied), "Provide all three exact fields or leave all blank")
     else:
-        require(e["GITHUB_ACTOR"] == e["GITHUB_TRIGGERING_ACTOR"] == "heatwaveqc" and e.get("GITHUB_ACTOR_ID") == "22598785", "Owner click required for automatic selection")
+        require(authorized_dispatch_actor(e), "Owner click required for automatic selection")
         sha = e["GITHUB_SHA"]
         require(SHA.fullmatch(sha) and SHA.fullmatch(e["CI_PIN"]), "Exact source and CI pin required")
         require(read(f"repos/{repo}/git/ref/heads/main")["object"]["sha"] == sha, "Main moved; click again for the new source")
@@ -301,6 +303,23 @@ def fetch_public(repo, tag, name, target):
     url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
     subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--max-time", "120", "--output", str(target), url], check=True)
 
+def historical_manifest_repository(e, repo, recorded, read):
+    """Read-only verification of pre-transfer provenance, never staging."""
+    if recorded == repo:
+        return repo
+    require(repo.startswith(ORG_LOGIN + "/") and
+            recorded == HUMAN_LOGIN + "/" + repo.split("/", 1)[1],
+            "Release manifest repository mismatch")
+    current = read(f"repos/{repo}")
+    previous = read(f"repos/{recorded}")
+    uid = current.get("id")
+    require(type(uid) is int and uid > 0 and str(uid) == e.get("GITHUB_REPOSITORY_ID") and
+            current.get("full_name") == previous.get("full_name") == repo and
+            previous.get("id") == uid and owner_matches(repo, current.get("owner", {})) and
+            owner_matches(repo, previous.get("owner", {})),
+            "Historical repository redirect does not prove same repository identity")
+    return recorded
+
 def verify(e, root):
     repo, mod = identity(e)
     tag = e["TAG"]
@@ -312,7 +331,9 @@ def verify(e, root):
     root.mkdir(parents=True, exist_ok=False)
     for name in (f"{mod}-{version}.jar", MANIFEST, SUMS):
         fetch_public(repo, tag, name, root / name)
-    m = validate_payload(root, repo, mod, version)
+    recorded = json.loads((root / MANIFEST).read_text())["repository"]
+    manifest_repo = historical_manifest_repository(e, repo, recorded, api)
+    m = validate_payload(root, manifest_repo, mod, version)
     check_assets(release, root)
     obj = api(f"repos/{repo}/git/ref/tags/{tag}")["object"]
     for _ in range(5):
