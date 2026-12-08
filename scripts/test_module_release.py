@@ -33,6 +33,7 @@ def request():
     return dict(GITHUB_REPOSITORY=REPO, MOD_ID=MOD, MODE="stage",
                 GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
                 GITHUB_ACTOR="heatwaveqc", GITHUB_TRIGGERING_ACTOR="heatwaveqc",
+                GITHUB_ACTOR_ID="22598785", GITHUB_REPOSITORY_OWNER_ID="22598785",
                 RELEASE_ENABLED="true", SOURCE_SHA=SHA, GITHUB_SHA=SHA, VERSION=VERSION,
                 CI_RUN_ID="123", CI_PIN=PIN, GITHUB_RUN_ID="456", GITHUB_RUN_ATTEMPT="1")
 
@@ -108,6 +109,38 @@ class ReleaseTests(unittest.TestCase):
         ]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 m.stage_request(dict(request(), **{key: value}))
+
+    def test_organization_release_gate_preserves_human_authority(self):
+        repo="Tyr-Development/Garden-of-Friendship"
+        e=dict(request(),GITHUB_REPOSITORY=repo,GITHUB_REPOSITORY_OWNER_ID="365746652")
+        self.assertEqual(m.stage_request(e),(repo,MOD))
+        for bad in (dict(e,GITHUB_REPOSITORY_OWNER_ID="22598785"),
+                    dict(e,GITHUB_ACTOR_ID="365746652"),
+                    dict(e,GITHUB_ACTOR="other",GITHUB_ACTOR_ID="1",GITHUB_TRIGGERING_ACTOR="other"),
+                    dict(e,GITHUB_ACTOR="github-actions[bot]",GITHUB_ACTOR_ID="41898282",GITHUB_TRIGGERING_ACTOR="github-actions[bot]"),
+                    dict(e,GITHUB_REPOSITORY="Other/Garden-of-Friendship")):
+            with self.assertRaises(ValueError):
+                m.stage_request(bad)
+        with patch.object(m,"verify_main_ci"),patch.object(m,"require_new_version"):
+            self.assertEqual(m.select_stage(e),dict(VERSION=VERSION,SOURCE_SHA=SHA,CI_RUN_ID="123"))
+
+    def test_historical_manifest_requires_same_numeric_repository(self):
+        repo="Tyr-Development/Garden-of-Friendship"
+        e=dict(request(),GITHUB_REPOSITORY=repo,GITHUB_REPOSITORY_OWNER_ID="365746652",GITHUB_REPOSITORY_ID="123")
+        row=dict(id=123,full_name=repo,owner=dict(login="Tyr-Development",id=365746652,type="Organization"))
+        read=unittest.mock.Mock(side_effect=[row,row])
+        self.assertEqual(m.historical_manifest_repository(e,repo,REPO,read),REPO)
+        self.assertEqual(m.historical_manifest_repository(e,repo,repo,unittest.mock.Mock()),repo)
+        for bad in (dict(row,id=456),dict(row,full_name=REPO),dict(row,owner=dict(row["owner"],id=1))):
+            with self.assertRaises(ValueError):
+                m.historical_manifest_repository(e,repo,REPO,unittest.mock.Mock(side_effect=[row,bad]))
+        with self.assertRaises(ValueError):
+            m.historical_manifest_repository(e,repo,"heatwaveqc/Other",unittest.mock.Mock())
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.fixture(root)
+            with self.assertRaises(ValueError):
+                m.validate_payload(root,repo,MOD,VERSION,SHA)
 
     def test_one_click_selection(self):
         e = dict(request(), VERSION="", SOURCE_SHA="", CI_RUN_ID="", GITHUB_ACTOR_ID="22598785")
