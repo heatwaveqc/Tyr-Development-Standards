@@ -84,6 +84,19 @@ class MirrorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.validate_entry(KEY,e,REPO)
 
+    def test_org_mirror_requires_current_scope_and_evidence(self):
+        repo="Tyr-Development/Tyr-Prefab"
+        entry=dict(ENTRY,evidence=f"https://github.com/{repo}/issues/9")
+        data=dict(schema=1,repository=repo,settings={KEY:entry})
+        self.assertEqual(m.parse(m.render(data,repo),repo),data)
+        for invalid in ("heatwaveqc/Tyr-Prefab","Tyr-Development/Other","Other/Tyr-Prefab"):
+            with self.assertRaises(ValueError):
+                m.parse(m.render(data,repo),invalid)
+        for evidence in ("https://github.com/heatwaveqc/Tyr-Prefab/issues/9",
+                         "https://github.com/Tyr-Development/Other/issues/9"):
+            with self.assertRaises(ValueError):
+                m.validate_entry(KEY,dict(entry,evidence=evidence),repo)
+
     def test_installed_standards_mirror(self):
         path=Path(__file__).resolve().parents[1]/"docs/repository-settings.md"
         entry=m.lookup(path.read_text(),REPO,KEY)
