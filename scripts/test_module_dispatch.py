@@ -14,7 +14,7 @@ COMMENT = dict(id=CID, body=BODY, issue_url=f"https://api.github.com/repos/{REPO
                author_association="OWNER", user=OWNER, created_at="2026-12-01T21:59:00Z",updated_at="2026-12-01T21:59:00Z")
 EVENT = dict(action="created", repository=dict(full_name=REPO,owner=OWNER),
              issue=dict(number=9,state="open"),comment=COMMENT,sender=OWNER)
-ENV = dict(GITHUB_REPOSITORY=REPO,CONSOLE_ISSUE=ISSUE,GITHUB_EVENT_NAME="issue_comment",
+ENV = dict(GITHUB_REPOSITORY=REPO,GITHUB_REPOSITORY_OWNER_ID="22598785",CONSOLE_ISSUE=ISSUE,GITHUB_EVENT_NAME="issue_comment",
            GITHUB_REF="refs/heads/main",GITHUB_RUN_ATTEMPT="1",RELEASE_ENABLED="true",
            GITHUB_SHA=SHA,CI_PIN="b"*40)
 
@@ -37,6 +37,45 @@ class DispatchTests(unittest.TestCase):
                         dict(COMMENT,issue_url="wrong"),dict(COMMENT,user=dict(OWNER,id=1))]:
             with self.assertRaises(ValueError):
                 d.live_comment(Mock(return_value=comment),REPO,ISSUE,CID,NOW)
+
+    def test_org_identity_is_not_human_authority(self):
+        repo = "Tyr-Development/Garden-of-Friendship"
+        org = dict(login="Tyr-Development", id=365746652, type="Organization")
+        comment = dict(COMMENT, issue_url=f"https://api.github.com/repos/{repo}/issues/9", author_association="MEMBER")
+        event = dict(EVENT, repository=dict(full_name=repo, owner=org), comment=comment)
+        env = dict(ENV, GITHUB_REPOSITORY=repo, GITHUB_REPOSITORY_OWNER_ID="365746652")
+        self.assertEqual(d.validate_event(event,repo,ISSUE)["mode"],"stage")
+        self.assertEqual(d.live_comment(Mock(side_effect=[comment,dict(state="open")]),repo,ISSUE,CID,NOW)["mode"],"stage")
+        for bad in (dict(event, repository=dict(full_name=repo,owner=OWNER)),
+                    dict(event, repository=dict(full_name=repo,owner=dict(org,id=1))),
+                    dict(event, sender=dict(OWNER,id=1)),
+                    dict(event, comment=dict(comment,user=dict(OWNER,id=1))),
+                    dict(event, comment=dict(comment,author_association="COLLABORATOR")),
+                    dict(event, comment=dict(comment,user=org))):
+            with self.subTest(event=bad),self.assertRaises(ValueError):
+                d.validate_event(bad,repo,ISSUE)
+        with self.assertRaises(ValueError):
+            d.validate_event(dict(EVENT,comment=dict(COMMENT,author_association="MEMBER")),REPO,ISSUE)
+        for bad in (dict(comment,user=dict(OWNER,id=1)),dict(comment,author_association="COLLABORATOR")):
+            with self.assertRaises(ValueError):
+                d.live_comment(Mock(return_value=bad),repo,ISSUE,CID,NOW)
+        with self.assertRaises(ValueError):
+            d.execute(event,dict(env,GITHUB_REPOSITORY_OWNER_ID="22598785"),Mock(),Mock(),NOW)
+        with patch.object(d,"live_comment",return_value=d.parse(BODY)),patch("module_release.verify_main_ci",return_value={"run":123}),patch("module_release.require_new_version"),patch("module_release.main_current"),patch.object(d,"no_active"):
+            write=Mock()
+            self.assertTrue(d.execute(event,env,Mock(),write,NOW)["dispatched"])
+            self.assertEqual(write.call_count,2)
+        bridge=dict(env,GITHUB_EVENT_NAME="workflow_dispatch",GITHUB_ACTOR="github-actions[bot]",
+                    GITHUB_TRIGGERING_ACTOR="github-actions[bot]",GITHUB_ACTOR_ID="41898282",
+                    BRIDGE_REQUEST="42",SOURCE_SHA=SHA,VERSION="0.1.0-dev",CI_RUN_ID="123",GITHUB_RUN_ID="999")
+        run=dict(display_title=f"Tyr release stage {SHA} 42",id=999,run_attempt=1)
+        def read():
+            return Mock(side_effect=[comment,dict(state="open"),dict(object=dict(type="commit",sha=SHA)),
+                                     dict(total_count=1,workflow_runs=[run])])
+        d.verify_bridge_request(bridge,read(),NOW)
+        for bad in (dict(bridge,GITHUB_ACTOR_ID="1"),dict(bridge,GITHUB_REPOSITORY_OWNER_ID="22598785")):
+            with self.assertRaises(ValueError):
+                d.verify_bridge_request(bad,read(),NOW)
 
     def test_dispatch_and_read_only(self):
         for mode in ("check","stage"):
@@ -62,7 +101,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_downstream_receipt(self):
         e=dict(ENV,GITHUB_EVENT_NAME="workflow_dispatch",GITHUB_ACTOR="github-actions[bot]",
-               GITHUB_TRIGGERING_ACTOR="github-actions[bot]",BRIDGE_REQUEST="42",SOURCE_SHA=SHA,
+               GITHUB_TRIGGERING_ACTOR="github-actions[bot]",GITHUB_ACTOR_ID="41898282",BRIDGE_REQUEST="42",SOURCE_SHA=SHA,
                VERSION="0.1.0-dev",CI_RUN_ID="123",GITHUB_RUN_ID="999")
         run=dict(display_title=f"Tyr release stage {SHA} 42",id=999,run_attempt=1)
         def read(ref=None,runs=None):
