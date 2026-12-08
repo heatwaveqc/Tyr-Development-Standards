@@ -6,8 +6,10 @@ import os
 import re
 import subprocess
 
-OWNER = "heatwaveqc"
-OWNER_ID = 22598785
+from tyr_repository_identity import (
+    HUMAN_LOGIN as OWNER, HUMAN_ID as OWNER_ID, namespace, owner_matches,
+    validate_environment, human, authorized_comment, authorized_dispatch_actor,
+)
 SHA = r"[0-9a-f]{40}"
 NUMBER = r"[1-9][0-9]*"
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
@@ -18,7 +20,7 @@ def require(ok, message):
         raise ValueError(message)
 
 def owner(user):
-    return user.get("login") == OWNER and user.get("id") == OWNER_ID and user.get("type") == "User"
+    return human(user)
 
 def parse(body):
     import module_release as release
@@ -29,14 +31,14 @@ def parse(body):
     return dict(mode=mode, source_sha=sha, version=version, ci_run_id=run)
 
 def console(repo, issue):
-    require(re.fullmatch(r"heatwaveqc/[A-Za-z0-9._-]+", repo), "Invalid repository")
+    namespace(repo)
     require(re.fullmatch(NUMBER, str(issue)), "Invalid console issue")
 
 def live_comment(api, repo, issue, comment_id, now, expected=None):
     console(repo, issue)
     require(re.fullmatch(NUMBER, str(comment_id)), "Invalid comment ID")
     c = api(f"repos/{repo}/issues/comments/{comment_id}")
-    require(c["id"] == int(comment_id) and c["issue_url"] == f"https://api.github.com/repos/{repo}/issues/{issue}" and c["author_association"] == "OWNER" and owner(c["user"]) and c["created_at"] == c["updated_at"], "Comment identity/provenance changed")
+    require(c["id"] == int(comment_id) and c["issue_url"] == f"https://api.github.com/repos/{repo}/issues/{issue}" and authorized_comment(repo, c) and c["created_at"] == c["updated_at"], "Comment identity/provenance changed")
     require(expected is None or c["body"] == expected, "Comment body changed")
     timestamp = dt.datetime.fromisoformat(c["created_at"].replace("Z", "+00:00"))
     require(dt.timedelta(0) <= now-timestamp <= dt.timedelta(minutes=30), "Request expired; obtain fresh approval")
@@ -47,7 +49,7 @@ def live_comment(api, repo, issue, comment_id, now, expected=None):
 def validate_event(event, repo, issue):
     console(repo, issue)
     r, i, c = event["repository"], event["issue"], event["comment"]
-    require(event["action"] == "created" and r["full_name"] == repo and r["owner"]["id"] == OWNER_ID and i["number"] == int(issue) and i["state"] == "open" and not i.get("pull_request") and c["author_association"] == "OWNER" and owner(c["user"]) and owner(event["sender"]) and isinstance(c["id"], int), "Untrusted dispatch event")
+    require(event["action"] == "created" and r["full_name"] == repo and owner_matches(repo, r["owner"]) and i["number"] == int(issue) and i["state"] == "open" and not i.get("pull_request") and authorized_comment(repo, c) and owner(event["sender"]) and isinstance(c["id"], int), "Untrusted dispatch event")
     return parse(c["body"])
 
 def receipt_ref(comment_id):
@@ -58,7 +60,8 @@ def verify_bridge_request(e, api, now):
     """Called at preflight, artifact preparation and final draft staging."""
     repo, issue, comment = e["GITHUB_REPOSITORY"], e.get("CONSOLE_ISSUE", ""), e.get("BRIDGE_REQUEST", "")
     require(e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e["GITHUB_REF"] == "refs/heads/main" and e.get("GITHUB_RUN_ATTEMPT") == "1", "Bridge requires first main dispatch attempt")
-    require(e["GITHUB_ACTOR"] == e["GITHUB_TRIGGERING_ACTOR"] and e["GITHUB_ACTOR"] in ("github-actions[bot]", OWNER), "Unexpected bridge actor")
+    validate_environment(repo, e)
+    require(authorized_dispatch_actor(e, allow_bot=True), "Unexpected bridge actor")
     req = live_comment(api, repo, issue, comment, now)
     require(req == dict(mode="stage", source_sha=e["SOURCE_SHA"], version=e["VERSION"], ci_run_id=e["CI_RUN_ID"]), "Owner request differs from dispatch")
     ref = receipt_ref(comment)
@@ -84,6 +87,7 @@ def execute(event, e, api, write, now):
     import module_release as release
     repo, issue = e["GITHUB_REPOSITORY"], e["CONSOLE_ISSUE"]
     require(e["GITHUB_EVENT_NAME"] == "issue_comment" and e["GITHUB_REF"] == "refs/heads/main" and e["GITHUB_RUN_ATTEMPT"] == "1", "Wrong event or rerun")
+    validate_environment(repo, e)
     req = validate_event(event, repo, issue)
     cid = event["comment"]["id"]
     require(live_comment(api, repo, issue, cid, now, event["comment"]["body"]) == req, "Live request mismatch")
