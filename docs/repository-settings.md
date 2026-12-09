@@ -72,3 +72,6 @@ Helper: `python scripts/repository_settings_mirror.py --repo heatwaveqc/REPO --f
 }
 ```
 <!-- tyr-settings:end -->
+
+## Organization migration settings mirrors (#135)
+After an approved transfer, create/reconcile the mirror using the verified current Tyr-Development repository name and fresh administrator readback. Use evidence in the current repository or the existing authoritative Development Standards repository; do not copy pre-transfer values into a current mirror without verification. Old mirrors with the former repository identity do not satisfy the current repository lookup. Preserve original historical records in GitHub/Git history. Parser support for the organization is not permission to change settings or activate any workflow.

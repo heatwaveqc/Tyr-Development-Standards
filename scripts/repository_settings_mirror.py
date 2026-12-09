@@ -12,15 +12,15 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sys
+from tyr_repository_identity import REPO, REPOSITORY_PATTERN
 
 BEGIN = "<!-- tyr-settings:begin -->"
 END = "<!-- tyr-settings:end -->"
 BLOCK = re.compile(re.escape(BEGIN)+r"\r?\n"+r"\x60{3}json\r?\n(.*?)\r?\n\x60{3}\r?\n"+re.escape(END), re.S)
-REPO = re.compile(r"heatwaveqc/[A-Za-z0-9._-]+")
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}"
 KEY = re.compile(r"(?:repository\."+NAME+r"|actions\.(?:setting|variable|secret)\."+NAME+
                  r"|environment\."+NAME+r"\.(?:setting|variable|secret)\."+NAME+r")")
-EVIDENCE = re.compile(r"https://github\.com/(heatwaveqc/[A-Za-z0-9._-]+)/(?:issues|pull)/[1-9][0-9]*(?:#issuecomment-[1-9][0-9]*)?")
+EVIDENCE = re.compile(r"https://github\.com/(" + REPOSITORY_PATTERN + r")/(?:issues|pull)/[1-9][0-9]*(?:#issuecomment-[1-9][0-9]*)?")
 MAX_DOC = 1024*1024
 UNAVAILABLE = object()
 

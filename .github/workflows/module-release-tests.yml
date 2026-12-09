@@ -2,6 +2,7 @@ name: Module release tooling tests
 on:
   pull_request:
     paths:
+      - 'scripts/tyr_repository_identity.py'
       - 'scripts/module_release.py'
       - 'scripts/test_module_release.py'
       - 'scripts/verify_compile_cache_fixture.py'
@@ -14,6 +15,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/tyr_repository_identity.py'
       - 'scripts/module_release.py'
       - 'scripts/test_module_release.py'
       - 'scripts/verify_compile_cache_fixture.py'

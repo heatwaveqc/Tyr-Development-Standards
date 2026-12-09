@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   dispatch:
-    if: ${{ github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.number == fromJSON(inputs.console_issue) && !github.event.issue.pull_request && github.event.comment.author_association == 'OWNER' && github.event.comment.user.id == 22598785 && github.event.sender.id == 22598785 && startsWith(github.event.comment.body, '/tyr ') && github.run_attempt == 1 }}
+    if: ${{ github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.number == fromJSON(inputs.console_issue) && !github.event.issue.pull_request && ((github.event.repository.owner.id == 22598785 && github.event.repository.owner.login == 'heatwaveqc' && github.event.comment.author_association == 'OWNER') || (github.event.repository.owner.id == 365746652 && github.event.repository.owner.login == 'Tyr-Development' && (github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'OWNER'))) && github.event.comment.user.id == 22598785 && github.event.sender.id == 22598785 && startsWith(github.event.comment.body, '/tyr ') && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: heatwaveqc/Tyr-Development-Standards
-          ref: fb5c58292503e487ec01f7a48690cd149ab70397
+          ref: 17f82ffbb4f5c656b01baa2672966f698d813b81
           path: tools
           persist-credentials: false
       - name: Validate exact command and dispatch only approved release workflow
