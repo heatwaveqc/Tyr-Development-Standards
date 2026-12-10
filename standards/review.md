@@ -1,6 +1,6 @@
 # Technical review
 
-Review the exact diff independently of implementation assumptions, against approved intent, applicable product profile, existing architecture, compatibility, meaningful tests and material risks. Challenge both missing guarantees and unjustified guarantees.
+Review the exact diff independently of implementation assumptions, against original approved purpose, applicable product profile, existing architecture, compatibility, meaningful tests and material risks. Challenge literal compliance that defeats intent, as well as missing or unjustified guarantees; propose a better approach where warranted.
 
 Actively seek simplification. Prefer removing unnecessary code, abstractions, restrictions and defensive mechanisms over repairing or extending them. Where existing architecture or native interfaces provide the required guarantees, rely on their established contracts. Evaluate whether simplification preserves actual requirements and avoids introducing vulnerabilities or material failure modes. Check whether tests encode unintended restrictions.
 
