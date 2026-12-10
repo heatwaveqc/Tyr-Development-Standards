@@ -8,9 +8,9 @@ Verify intended behavior with evidence and proportionate tests; preserve establi
 
 ## Design intent discovery (owner decision, 2026-12-09)
 
-When unclear intent could materially change the solution, consult established decisions and reason about the purpose. Confirm the inferred rationale or ask a focused open question before committing to the affected design; neither inference nor silence establishes approval. Challenge literal implementations that defeat the purpose, and propose better alternatives with tradeoffs. Obtain owner agreement before materially changing intent.
+When unclear intent could materially change the solution, consult established decisions and reason about the purpose. Confirm the inferred rationale or ask a focused open question before committing to the affected design; inference, silence or approval of a different requirement does not establish confirmation. Challenge literal implementations that defeat the purpose, and propose better alternatives with tradeoffs. Obtain owner agreement before materially changing intent.
 
-Record confirmed rationale and material operational objectives as verifiable acceptance constraints in the existing ledger (e.g. work that must not run between scheduled cycles). Test at the relevant composition boundary where practical. Review later slices against original intent. Do not repeatedly question settled rationale or routine decisions; consolidate questions and continue independent approved work.
+Record confirmed rationale and material operational objectives as verifiable acceptance constraints in the existing ledger (e.g. work that must not run between scheduled cycles, resource budgets and failure behavior). Test at the relevant composition boundary where practical. Review later slices against original intent. Do not repeatedly question settled rationale or routine decisions; consolidate questions and continue independent approved work.
 
 ## Modular extension contract (owner decision, 2026-12-01)
 
