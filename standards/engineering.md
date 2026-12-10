@@ -4,7 +4,7 @@ Deliver correct, maintainable and performant software that satisfies its intende
 
 Prefer the minimum sufficient implementation, established interfaces and native platform capabilities. Add complexity for actual requirements or material risks, not speculative scenarios. Inspect relevant implementation, dependencies and the [class catalog](../docs/class-catalog.md) before introducing competing mechanisms. Keep ownership and dependency direction coherent.
 
-Verify intended behavior with evidence and proportionate tests; preserve established contracts unless intentionally changing them. Record material architectural decisions and rationale. Resolve routine engineering decisions independently. When unclear owner intent could materially change the solution, consult established decisions, explain the inferred purpose or ask a focused question before committing to that design. Record confirmed rationale in the existing ledger and continue independent approved work.
+Verify intended behavior with evidence and proportionate tests; preserve established contracts unless intentionally changing them. Record material architectural decisions and rationale. Resolve routine engineering decisions independently. When unclear owner intent could materially change the solution, consult established decisions and reason about likely purpose; confirm the inferred rationale or ask a focused question before committing to that design. Record confirmed intent and meaningful acceptance constraints in the existing ledger; test material operational objectives at the relevant boundary. Continue independent approved work.
 
 ## Modular extension contract (owner decision, 2026-12-01)
 
