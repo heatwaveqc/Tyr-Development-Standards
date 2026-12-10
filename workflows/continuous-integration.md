@@ -1,24 +1,14 @@
 # Continuous integration contract
 
-Integration is a continuous engineering function, not a second implementation
-team. The feature writer owns the approved vertical outcome, current-base
-reconciliation, tests and semantic fixes across assigned scopes; the designated
-integration writer owns repository ordering, shared-branch integrity, critical
-review and exceptions. The same delegated writer may fulfill both roles where
-local authority permits; routine mechanics belong to the executor.
-Keep one live PR per coherent independently reviewable slice. Keep dependency
-stacks shallow; avoid speculative splitting. Synchronize before handoff, and
-after relevant baseline changes. Use additive module registrations and stable
-interfaces to reduce hot-file contention; do not create a second engine or
-undertake speculative rewrites.
+Feature writers own semantic reconciliation and delivery; integration writers coordinate target state, dependencies and exceptions. Follow local delegation and [branch lifecycle](branch-lifecycle.md).
+
+Select the locally reviewed integration route: GitHub native merge queue when activated under [#135](https://github.com/heatwaveqc/Tyr-Development-Standards/issues/135) and the local admission contract; otherwise the existing protected manual or adopted legacy executor. For native queues, reviewed admission may precede CI; exact required merge-group candidate checks and native protection govern integration. Verify actual integration/readback. Do not layer legacy grant, candidate publication or custom serialized execution machinery over an approved native queue. The legacy executor-specific provisions below remain operative for consumers using that route.
 
 ## Feature-writer synchronization before final CI (owner decision, 2026-12-04)
 
 The feature writer owns synchronization with the **actual intended PR target**, not merely pulling their own feature branch. Immediately before final applicable quick CI and integration handoff, resolve the live remote target SHA and feature head, incorporate the target into the owned feature branch using the normal non-destructive, lease-checked reconciliation path if needed, preserve all source and pinned donor ancestry, and push the reconciled head through the usual authorized feature-writer transport. Do not force-push, rewrite pinned history, update the shared target, or claim a newer target has been incorporated merely because it was fetched. If the target is already an ancestor, no synchronization commit is necessary. Do not wait for a coder-side game build or other expensive work that lacks separate authorization; run only the applicable authorized validation.
 
 Use ordinary PR CI (or the repository's explicitly approved exact candidate route), not a privileged automation token merely to avoid a native approval requirement. Record the synchronized feature head and target SHA, the exact candidate/tree and applicable check evidence where required, and update the existing machine-readable handoff to the actual pushed head. Re-read the remote target and feature head before marking the reviewed exact handoff integration-ready and before granting authorization; CI may still be pending. Record its actual state, never claim pending CI succeeded. If either ref changes, the old exact CI receipt is stale. For an explicitly advancement-authorized ordinary queued PR, the adopted controller may prove unchanged reviewed feature intent, preserve the original grant through its bounded authenticated lineage, mechanically synchronize the selected feature branch to the current target, and obtain fresh exact CI. Otherwise reconcile the owned branch and refresh the handoff, binding, grant and checks, provided no other workstream has reserved that head. Recheck both refs and successful exact-candidate CI at protected execution. A repeatedly moving target, unresolved file/semantic collision, dependency, or reserved integration attempt belongs with the designated integration writer for coordination; record exact current and validated SHAs, pending status and next action rather than repeatedly churning CI, changing another writer's branch, or invalidating an active grant. The integration writer continues to own final exact candidate review and protection checks; a post-handoff target advance is routine mechanical work where the adopted executor supports it, not permission to merge stale CI.
-
-Measure actual post-synchronization stale handoffs and mechanical refresh interventions per integration target during rollout; separate them from real conflicts, failed CI and policy/authorization holds. This reduces avoidable stale work without changing native strict required checks or authorizing new credentials, executor scope, merge authority or builds.
 
 ## Machine-readable handoff
 
@@ -77,11 +67,13 @@ Automation never grants permission for assembly, boot, packaging or release.
 
 ## Risk-proportionate review and single-account operation (owner decision 2026-12-03)
 
-Tyr is an owner-operated development ecosystem with concurrent agents. Separate responsibilities and review from implementation, not necessarily GitHub accounts or chat sessions. Do not require an additional account, distinct author/reviewer IDs, or a native APPROVED review where local native protection does not require one. A separate agent or fresh context is preferable for substantial features, shared interfaces and complex integrations; routine mechanical/documentation changes may use a concise critical self-review. An authorized writer may perform a deliberate second review pass as though reviewing another writer's work for ordinary feature scope where locally delegated. For security, permissions, destructive operations and distribution changes retain explicit owner authority and heightened review; honor stricter local and native requirements. Never bypass protection or fabricate an identity or independent review.
+Apply [technical review](../standards/review.md). Separate responsibilities, not necessarily accounts or chats; no additional account or native APPROVED review unless local protection requires it. Honor stricter local review and heightened review for security, permissions, destructive and distribution changes. Never fabricate identities or review.
 
-Review the exact diff against approved scope, dependencies and compatibility, tests and omissions, failure paths, and unintended changes; record actual review mode (self/second pass/separate agent), accountable workstream, exact reviewed head/candidate, findings and disposition in the existing handoff/ledger. A review is not authorization. Only the owner or an expressly delegated integration writer may grant merge authority within the approved boundary, including when their authenticated account is also the author. Owner decision 2026-12-05 (#103): activated consumers adopting this delegation expressly make the accountable coding agent the ordinary integration writer for its own owner-approved feature scope. A documented critical second pass, synchronized ready handoff and actual trusted candidate binding precede that agent's own bounded expiring authenticated grant. Issue the grant while CI is pending if those prerequisites are satisfied; do not wait for green CI merely to authorize. Successful exact current required CI and all native safeguards precede protected execution/readback, not grant issuance; do not require a different chat or separate routine integrator authorization. Coordinate single active target transaction and reservations. Sensitive control-plane changes, unresolved cross-feature conflicts, ambiguous results and administrative authority remain with the designated ecosystem integrator/admin. This does not activate an unconfigured consumer or authorize arbitrary code, releases, builds, or destructive actions. A role label is not authenticated identity; with a shared account we cannot independently authenticate which chat performed review. Treat that as an explicit trust-model limitation, not an excuse to disable authorization or accept candidate-controlled grants.
+Record actual review mode, workstream, exact reviewed head/candidate, findings and disposition in the existing handoff. Review is not authorization. Only the owner or expressly delegated writer may grant authority; shared-account role labels do not authenticate the individual agent. Under activated #103 legacy delegation, the accountable coding agent reviews and submits its own ordinary scope with synchronized handoff and trusted candidate binding; issue bounded authenticated grant while CI is pending. Exact successful required CI and live gates precede execution. No routine separate sign-off. Coordinate reservations and target transactions; route sensitive changes, conflicts, ambiguous results and administration to the designated integrator. No implied build, release or destructive authority.
 
 ## Authorized integration execution (owner decision 2026-12-03)
+
+Applies to the locally adopted legacy executor, not native merge-queue admission. Keep this fallback until reviewed replacement is accepted.
 
 **Revised owner direction: automate the common case, not every possible integration.** Target approximately 80% of routine authorized source integrations without manual merge intervention. Estimate initial capability from a small representative recent production PR sample and actual successful production execution; state assumptions and distinguish estimate from measured operation. Measure ongoing outcomes without delaying deployment for exhaustive sampling; never bypass a gate to meet the target. This section supersedes earlier #48 requirements for a custom atomic-base protocol, exhaustive per-merge administrative ruleset visibility, and a separately durable transaction journal/checkpoint or external database. Existing shadow implementation documents describe historical implementation until reconciled; this contract governs the new design.
 
@@ -100,13 +92,6 @@ The designated integration writer retains scope, technical review, dependency or
 
 ## Evidence-first integration operation
 
-Optimize lead time and trustworthy results, not PR count or green badges.
-Automate repeatable mechanics and evidence collection; leave semantic scope,
-authority and risk decisions with accountable reviewers. A handoff should
-carry enough state for a successor to continue without reconstructing a chat.
-Keep implementation, integration, runtime acceptance and release independent.
-Do not require a human to repeatedly prompt a queue inventory.
-
 Use actual prospective merge commit, ordered parents and tree. Ordinary PR CI
 may already test the prospective combination: corroborate exact checkout and
 full SHA, workflow revision, run/attempt, actual job and step outcomes, and
@@ -118,10 +103,6 @@ evidence retains the checks. Required protection contexts remain mandatory.
 Verify each new accumulated baseline independently before promotion.
 
 ### Queue and observability
-
-Run read-only inventory on a modest schedule and selected meaningful events;
-provide manual refresh. Coalesce event bursts without canceling in-flight
-useful work.
 
 Owner decision 2026-12-04 (#48): for integration/queue consolidation and nightly maintenance, prefer relevant event-driven execution, an authenticated bounded agent/operator refresh command when supported, manual dispatch, and independent daily routine reconciliation. An on-demand observation is never authority to merge, advance, build, release, delete, or change settings. Retain tighter schedules for active QA or time-sensitive controls (grant revocation retains its 30-minute fallback); change installed cadence only through reviewed adoption after acceptance. Use existing trusted default-branch, immutable tooling, concurrency and exact evidence gates. Duplicate read-only observations may coalesce or repeat harmlessly; do not introduce a write-capable replay ledger solely to deduplicate observations. Deduplicate actual attempted integration snapshots using the existing execution contract. Metadata-only changes on non-default branches may need a trusted
 no-checkout signal on that branch, or a separately authorized refresh command.
